@@ -245,6 +245,10 @@ local function IsMail(kind)
     return kind == "mail" or kind == "auction" or kind == "cancelled"
 end
 
+local function UsesEnvelope(kind)
+    return IsMail(kind) or kind == "removed"
+end
+
 local function TextFor(entry, n)
     local kind, name = entry.kind, entry.name
     if kind == "cancelled" then
@@ -284,7 +288,7 @@ local function Render()
 end
 
 local function Draw()
-    local mail = IsMail(current.kind)
+    local mail = UsesEnvelope(current.kind)
     local flight = Ease((age - lifetime) / flightTime)
     local arc = math.sin(math.pi * flight)
     local appear = Ease(intro / 0.22)
@@ -335,7 +339,7 @@ local function StartPopup(entry, summary)
         originX, originY = root:GetWidth() / 2, root:GetHeight() / 2 + 115
     end
     targetX, targetY = nil, nil
-    seal:SetTexture((IsMail(entry.kind) or entry.kind == "removed") and envelopeTexture
+    seal:SetTexture(UsesEnvelope(entry.kind) and envelopeTexture
         or entry.kind == "expired" and hourglassTexture or coinsTexture)
     letter:Show()
     copy:Show()
@@ -458,7 +462,7 @@ driver:SetScript("OnUpdate", function(_, delta)
         return
     end
     if age >= lifetime + flightTime then
-        if IsMail(current.kind) then
+        if UsesEnvelope(current.kind) then
             if current.inboxRevision == inboxRevision then
                 estimatedArrivals = estimatedArrivals + current.arrivals
                 UpdateBadge()
@@ -469,7 +473,7 @@ driver:SetScript("OnUpdate", function(_, delta)
         Advance()
         return
     end
-    if age >= lifetime and IsMail(current.kind) and not targetX then
+    if age >= lifetime and UsesEnvelope(current.kind) and not targetX then
         targetX, targetY = Destination()
     end
     Draw()
