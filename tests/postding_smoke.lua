@@ -109,7 +109,7 @@ C_Item = {
     end,
 }
 Settings = {
-    VarType = { Boolean = "boolean" },
+    VarType = { Boolean = "boolean", Number = "number" },
     RegisterVerticalLayoutCategory = function()
         return { GetID = function() return 42 end }, { AddInitializer = function() end }
     end,
@@ -122,6 +122,7 @@ Settings = {
         return setting
     end,
     CreateCheckbox = function() end,
+    CreateDropdown = function() end,
     RegisterAddOnCategory = function() end,
     OpenToCategory = function(id) opened = id end,
 }
@@ -229,7 +230,7 @@ start()
 SlashCmdList.POSTDING("")
 assert(opened == 42)
 fire("AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION", "Dickes Leder", 35)
-expect("Du hast Post von der Auktion erhalten.")
+expect("Du hast Post von der Auktion erhalten. (35×)")
 assert(texture("Envelope.tga") and not texture("Coins.tga"))
 badge(nil)
 unread, senders = true, { "Auktionshaus der Horde" }
@@ -263,7 +264,7 @@ start(nil, { total = 5 })
 for _ = 1, 3 do
     fire("AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION", "Dickes Leder", 35)
 end
-expect("Du hast Post von der Auktion erhalten. (3×)")
+expect("Du hast Post von der Auktion erhalten. (105×)")
 badge("5")
 advance(4.3)
 badge("8")
@@ -291,13 +292,13 @@ assert(#sounds == 3)
 
 start()
 C_AuctionHouse.GetOwnedAuctions = function()
-    return { { auctionID = 99, itemKey = { itemID = 2592 } } }
+    return { { auctionID = 99, itemKey = { itemID = 2592 }, quantity = 14 } }
 end
 fire("OWNED_AUCTIONS_UPDATED")
 C_AuctionHouse.GetOwnedAuctions = function() return {} end
 fire("OWNED_AUCTIONS_UPDATED")
 fire("AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION", Enum.AuctionHouseNotification.AuctionSold, nil, 99)
-expect("„Wollstoff“ verkauft (1×)")
+expect("„Wollstoff“ verkauft (14×)")
 expectItemIcon(102592)
 
 start()
@@ -581,6 +582,34 @@ expect("Andere erhalten. (1×)")
 advance(4.3)
 badge("2")
 assert(#sounds == 1)
+
+-- A stack changes the popup quantity, while the postal counter grows by one.
+start(nil, { total = 0 })
+fire("AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION", "Dickes Leder", 14)
+expect("Post von der Auktion erhalten. (14×)")
+advance(4.3)
+badge("1")
+
+-- Different expired items retain their icon and order across a sequence break.
+start({ popupLimit = 1, popupAnimation = 1 })
+auction("AuctionExpired", "Dickes Leder", 110)
+auction("AuctionExpired", "Wollstoff", 111)
+expect("„Dickes Leder“ abgelaufen (1×)")
+expectItemIcon(104304)
+assert(texture("Hourglass.tga").parent.point[5] < 300)
+advance(1)
+assert(texture("Hourglass.tga").parent.point[5] == 300)
+advance(2.75)
+assert(texture("Hourglass.tga").parent.point[5] > 300)
+advance(0.5)
+assert(not textObject("abgelaufen"))
+advance(0.65)
+expect("„Wollstoff“ abgelaufen (1×)")
+expectItemIcon(102592)
+
+start({ popupAnimation = 2 })
+auction("AuctionExpired", "Wollstoff", 112)
+assert(texture("Hourglass.tga").parent.point[5] == 300)
 
 for command, expected in pairs({
     ["test kauf"] = "Du hast Post von der Auktion erhalten.",

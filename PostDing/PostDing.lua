@@ -54,6 +54,22 @@ local function RegisterOptions(onChanged)
         Checkbox(key .. "Sound", L("Töne stummschalten", "Mute sounds"))
     end
 
+    local function Dropdown(key, name, default, labels)
+        if not labels[options[key]] then options[key] = default end
+        local setting = Settings.RegisterAddOnSetting(category, "PostDing_" .. key,
+            key, options, Settings.VarType.Number, name, default)
+        Settings.CreateDropdown(category, setting, function()
+            local choices = Settings.CreateControlTextContainer()
+            for value, label in ipairs(labels) do choices:Add(value, label) end
+            return choices:GetData()
+        end)
+    end
+
+    Section(L("Pop-up-Anzeige", "Pop-up display"))
+    Dropdown("popupLimit", L("Pop-ups pro Folge", "Pop-ups per sequence"), 4, { "1", "2", "3", "4" })
+    Dropdown("popupAnimation", L("Animation", "Animation"), 1,
+        { L("Nach oben gleiten", "Slide up"), L("Nur überblenden", "Fade only") })
+
     ActivityCheckboxes("party", L("Dungeons", "Dungeons"))
     ActivityCheckboxes("raid", L("Schlachtzüge", "Raids"))
     ActivityCheckboxes("pvp", L("Schlachtfelder und Arenen", "Battlegrounds and arenas"))
@@ -123,6 +139,7 @@ local current, count, isSummary
 local live = {}
 local deferred = { combat = {}, instance = {} }
 local summaries = {}
+local sequenceCount, sequencePause = 0, false
 local leavingWorld, loadingScreen, waitForStep = false, false, false
 local Advance
 
@@ -298,7 +315,14 @@ local function Draw()
     local bump = math.sin(math.pi * math.min(1, pulse / 0.24))
     local iconSize = mail and (150 - 129 * flight) or 94
     local size = iconSize * (0.92 + 0.08 * appear)
+    local offset = 0
+    if options.popupAnimation == 1 then
+        local fadeOut = Ease((age - lifetime) / 0.40)
+        offset = 22 * (appear - 1 + fadeOut)
+    end
+    copy:SetPoint("TOP", driver, "CENTER", 0, -53 + offset)
     local x, y = originX, originY
+    if not targetX then y = y + offset end
     if targetX then
         x = x + (targetX - x) * flight - 32 * arc
         y = y + (targetY - y) * flight + 46 * arc
@@ -335,7 +359,7 @@ local function Sound(kind)
 end
 
 local function StartPopup(entry, summary)
-    current, count, isSummary = entry, 1, summary
+    current, count, isSummary = entry, entry.quantity or 1, summary
     age, intro, pulse = 0, 0, 0.24
     originX, originY = Centre(driver)
     if not originX then
@@ -361,7 +385,7 @@ end
 
 local function Increment(entry)
     MergeArrivals(current, entry)
-    count = count + 1
+    count = count + (entry.quantity or 1)
     current.icon = current.icon or entry.icon
     age, pulse = 0, 0
     Render()
@@ -377,7 +401,7 @@ end
 local function Append(queue, entry, groupAll)
     for index = #queue, groupAll and 1 or math.max(1, #queue), -1 do
         local group = queue[index]
-        if Matches(group, entry) then
+        if Matches(group, entry) and group.quantity == entry.quantity then
             MergeArrivals(group, entry)
             group.remaining = group.remaining + entry.remaining
             group.icon = group.icon or entry.icon
@@ -387,11 +411,11 @@ local function Append(queue, entry, groupAll)
     queue[#queue + 1] = entry
 end
 
-local function Deliver(kind, name, icon, key, closedMailboxArrival)
+local function Deliver(kind, name, icon, key, closedMailboxArrival, quantity)
     if not Enabled(kind) then return end
     local entry = {
         kind = kind, name = name and name:gsub("|", "||"), icon = icon,
-        key = key or name, remaining = 1,
+        key = key or name, remaining = 1, quantity = quantity,
         inboxRevision = closedMailboxArrival and inboxRevision or nil,
         arrivals = closedMailboxArrival and 1 or 0,
     }
@@ -409,18 +433,19 @@ local function Deliver(kind, name, icon, key, closedMailboxArrival)
 end
 
 Advance = function()
-    if current or leavingWorld or loadingScreen or SummaryScope() or Muted("Popup") then return end
+    if current or sequencePause or leavingWorld or loadingScreen or SummaryScope() or Muted("Popup") then return end
     if waitForStep and #summaries > 0 then return end
     local queue = #summaries > 0 and summaries or live
     while #queue > 0 do
         local entry = table.remove(queue, 1)
         if Enabled(entry.kind) then
             entry.remaining = entry.remaining - 1
+            sequenceCount = sequenceCount + 1
             StartPopup(entry, queue == summaries)
             return
         end
     end
-    if queue == summaries then Advance() end
+    if queue == summaries then Advance() else sequenceCount = 0 end
 end
 
 local function ReleaseSummary(scope)
@@ -475,7 +500,15 @@ driver:SetScript("OnUpdate", function(_, delta)
             PulseBadge()
         end
         ClosePopup()
-        Advance()
+        if sequenceCount >= (options.popupLimit or 4) and (#summaries > 0 or #live > 0) then
+            sequenceCount, sequencePause = 0, true
+            C_Timer.After(0.65, function()
+                sequencePause = false
+                Advance()
+            end)
+        else
+            Advance()
+        end
         return
     end
     if age >= lifetime and UsesEnvelope(current.kind) and not targetX then
@@ -528,7 +561,7 @@ local ownedItems, previousOwnedItems = {}, {}
 local function UpdateOwnedItems()
     previousOwnedItems, ownedItems = ownedItems, {}
     for _, auction in ipairs(C_AuctionHouse.GetOwnedAuctions()) do
-        ownedItems[auction.auctionID] = auction.itemKey.itemID
+        ownedItems[auction.auctionID] = { itemID = auction.itemKey.itemID, quantity = auction.quantity }
     end
 end
 
@@ -557,9 +590,10 @@ local function AuctionItem(item, knownID)
     return name, icon, id and tostring(id) or name
 end
 
-local function AddAuction(kind, item, knownID)
-    local name, icon, identity = AuctionItem(item, knownID)
-    Deliver(kind, name, kind ~= "expired" and icon or nil, identity)
+local function AddAuction(kind, item, owned)
+    local name, icon, identity = AuctionItem(item, owned and owned.itemID)
+    local quantity = kind == "sale" and owned and owned.quantity or nil
+    Deliver(kind, name, icon, identity, nil, quantity)
 end
 
 local function MailSignal()
@@ -714,7 +748,7 @@ end
 -- Pair the two purchase event variants only when they identify the same item.
 -- Repeated confirmations from the same variant can be separate purchases.
 local recentPurchaseEvents = {}
-local function AnnouncePurchase(source, item)
+local function AnnouncePurchase(source, item, quantity)
     if type(item) == "string" and item ~= "" then
         local name = item:match("|h%[(.-)%]|h") or item
         local previous = recentPurchaseEvents[name]
@@ -740,7 +774,7 @@ local function AnnouncePurchase(source, item)
         pendingPurchaseMail = pendingPurchaseMail + 1
         purchaseMailDeadline = now + 60
     end
-    Deliver("purchase", nil, nil, nil, closedMailbox)
+    Deliver("purchase", nil, nil, nil, closedMailbox, quantity)
 end
 
 local function SeenAuction(notification, auctionID)
@@ -794,7 +828,7 @@ watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
             if GetTime() <= deadline then Deliver("removed") end
         end
     elseif event == "AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION" then
-        AnnouncePurchase("commodity", notification)
+        AnnouncePurchase("commodity", notification, IsValidMailCount(item) and item > 0 and item or nil)
     elseif event == "AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION"
         or event == "AUCTION_HOUSE_SHOW_NOTIFICATION" then
         local types = Enum.AuctionHouseNotification
@@ -809,7 +843,7 @@ watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
         if kind and auctionID then pendingCancellation[auctionID] = nil end
         if kind and not SeenAuction(notification, auctionID) then
             if kind == "purchase" then
-                AnnouncePurchase("formatted", item)
+                C_Timer.After(0.18, function() AnnouncePurchase("formatted", item) end)
             else
                 AddAuction(kind, item, ownedItems[auctionID] or previousOwnedItems[auctionID])
             end
