@@ -96,7 +96,7 @@ AUCTION_HOUSE = "Auktionshaus"
 AUCTION_REMOVED_MAIL_SUBJECT = "Auktion abgebrochen: %1$s"
 STANDARD_TEXT_FONT = "font"
 Enum = { PlayerInteractionType = { MailInfo = 17 }, AuctionHouseNotification = { AuctionSold = 1, AuctionWon = 2,
-    AuctionExpired = 3, AuctionRemoved = 4 } }
+    AuctionExpired = 3, AuctionRemoved = 4, BidPlaced = 5, AuctionOutbid = 6 } }
 C_Item = {
     GetItemNameByID = function(id)
         return ({ [4304] = "Dickes Leder", [2592] = "Wollstoff" })[id]
@@ -166,6 +166,8 @@ local function start(savedOptions, savedMailbox, oldSenders)
     frames, timers, sounds, settings = {}, {}, {}, {}
     time, activity, combat, opened = 0, "none", false, nil
     unread, senders, inbox, total = oldSenders ~= nil, oldSenders or {}, {}, nil
+    savedOptions = savedOptions or {}
+    if not savedOptions.popupInterval then savedOptions.popupInterval = 7 end
     PostDingSettings, PostDingMailbox = savedOptions, savedMailbox
     UIParent, Minimap, SlashCmdList = frame(), frame(), {}
     MinimapCluster = { IndicatorFrame = { MailFrame = frame(Minimap) } }
@@ -646,6 +648,36 @@ advance(0.3)
 assert(texture("Coins.tga").parent.width == 141)
 settings.popupItemIconSize.change(1)
 assert(saleIcon.width == 32 and label.point[4] == 42)
+
+-- Fast notifications start at the configured interval, with separate arrivals.
+start({ popupInterval = 1 }, { total = 0 })
+auction("AuctionExpired", "Dickes Leder", 210)
+auction("AuctionExpired", "Wollstoff", 211)
+fire("AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION", "Wollstoff", 14)
+expect("„Dickes Leder“ abgelaufen")
+advance(0.31)
+expect("„Wollstoff“ abgelaufen")
+advance(0.31)
+expect("Post von der Auktion erhalten. (14×)")
+badge(nil)
+assert(texture("Envelope.tga"))
+advance(0.6)
+badge("1")
+advance(0.3)
+badge("2")
+advance(4)
+badge("3")
+assert(#sounds == 3)
+
+start({ popupInterval = 1, disableFlight = true }, { total = 0 })
+auction("AuctionExpired", "Dickes Leder", 212)
+fire("AUCTION_HOUSE_AUCTION_CREATED")
+advance(0.35)
+expect("Auktion eingestellt.")
+badge("1")
+assert(not texture("Envelope.tga"))
+advance(4.5)
+badge("1")
 
 for command, expected in pairs({
     ["test kauf"] = "Du hast Post von der Auktion erhalten.",

@@ -35,6 +35,7 @@ end
 local fontSizes = { 18, 22, 26, 30, 34, 38 }
 local itemIconSizes = { 32, 40, 48, 56 }
 local symbolScales = { 75, 100, 125, 150 }
+local popupIntervals = { 0.3, 0.5, 0.75, 1, 1.5, 2, 3.4 }
 
 local function RegisterOptions(onChanged)
     local layout
@@ -78,6 +79,10 @@ local function RegisterOptions(onChanged)
     Dropdown("popupFontSize", L("Schriftgröße", "Font size"), 3, fontSizes)
     Dropdown("popupItemIconSize", L("Item-Icon-Größe", "Item icon size"), 2, itemIconSizes)
     Dropdown("popupSymbolScale", L("Größe der Pop-up-Symbole", "Pop-up symbol size"), 2, symbolScales, "%")
+
+    Dropdown("popupInterval", L("Abstand bei aufeinanderfolgenden Pop-ups", "Interval between queued pop-ups"), 1,
+        { "0.3", "0.5", "0.75", "1", "1.5", "2", "3.4" }, " s")
+    Checkbox("disableFlight", L("Brief-Fluganimation ausschalten", "Disable envelope flight"))
 
     ActivityCheckboxes("party", L("Dungeons", "Dungeons"))
     ActivityCheckboxes("raid", L("Schlachtzüge", "Raids"))
@@ -291,6 +296,13 @@ local function TextFor(entry, n)
     elseif kind == "auction" or kind == "purchase" then
         local text = L("Du hast Post von der Auktion erhalten.", "You received auction mail.")
         return n > 1 and ("%s (%d×)"):format(text, n) or text
+    elseif kind == "listed" then
+        return L("Auktion eingestellt.", "Auction listed.")
+    elseif kind == "bid" then
+        return L("Gebot abgegeben.", "Bid placed.")
+    elseif kind == "outbid" then
+        if name then return L("Bei „%s“ überboten.", "Outbid on “%s”."):format(name) end
+        return L("Du wurdest überboten.", "You were outbid.")
     elseif kind == "sale" then
         if name then return L("„%s“ verkauft (%d×)", "“%s” sold (%d×)"):format(name, n) end
         return L("Auktionshaus · Verkauft (%d×)", "Auction House · Sold (%d×)"):format(n)
@@ -340,9 +352,18 @@ local function Render()
         rowHeight * rowScale + top + 14)
 end
 
+local function RapidInterval()
+    local interval = popupIntervals[options.popupInterval] or popupIntervals[1]
+    if not isSummary and #live > 0 and current.remaining == 0 and interval < lifetime then
+        return interval
+    end
+end
+
 local function Draw()
     local mail = UsesEnvelope(current.kind)
     local flight = Ease((age - lifetime) / flightTime)
+    local rapid = RapidInterval()
+    local fadeOut = rapid and Ease((age - rapid + 0.10) / 0.10) or Ease((age - lifetime) / 0.40)
     local arc = math.sin(math.pi * flight)
     local appear = Ease(intro / 0.22)
     local bump = math.sin(math.pi * math.min(1, pulse / 0.24))
@@ -352,7 +373,6 @@ local function Draw()
     local size = iconSize * (0.92 + 0.08 * appear)
     local offset = 0
     if options.popupAnimation == 1 then
-        local fadeOut = Ease((age - lifetime) / 0.40)
         offset = 22 * (appear - 1 + fadeOut)
     end
     copy:SetPoint("TOP", driver, "CENTER", 0, -(fullIconSize / 2 + 6) + offset)
@@ -365,10 +385,10 @@ local function Draw()
     letter:ClearAllPoints()
     letter:SetPoint("CENTER", root, "BOTTOMLEFT", x, y)
     letter:SetSize(size, size)
-    letter:SetAlpha(appear * (1 - (mail and Ease((flight - 0.83) / 0.17) or flight)))
+    letter:SetAlpha(appear * (1 - (rapid and fadeOut or (mail and Ease((flight - 0.83) / 0.17) or flight))))
     seal:SetRotation(mail and 0.24 * arc or 0)
     messageRow:SetScale(rowScale * (1 + 0.045 * bump))
-    copy:SetAlpha(appear * (1 - Ease((age - lifetime) / 0.40)))
+    copy:SetAlpha(appear * (1 - fadeOut))
 end
 
 local function ClosePopup()
@@ -381,6 +401,7 @@ end
 local sounds = {
     mail = "Ding.ogg", auction = "Ding.ogg", cancelled = "Ding.ogg", removed = "Ding.ogg",
     purchase = "Ding.ogg", sale = "Sale.ogg", expired = "Expired.ogg",
+    listed = "Ding.ogg", bid = "Ding.ogg", outbid = "Ding.ogg",
 }
 
 local function Enabled(kind)
@@ -459,6 +480,9 @@ local function Deliver(kind, name, icon, key, closedMailboxArrival, quantity)
         Append(deferred[scope], entry, true)
     elseif Muted("Popup") then
         Sound(kind)
+    elseif (popupIntervals[options.popupInterval] or popupIntervals[1]) < lifetime then
+        live[#live + 1] = entry
+        Advance()
     elseif current and not isSummary and age < lifetime and Matches(current, entry) then
         Increment(entry)
     else
@@ -486,7 +510,7 @@ end
 local function ReleaseSummary(scope)
     local entries = deferred[scope]
     -- Preserve first arrival order within each section.
-    for _, kind in ipairs({ "mail", "sale", "expired", "purchase", "removed" }) do
+    for _, kind in ipairs({ "mail", "sale", "expired", "purchase", "removed", "listed", "bid", "outbid" }) do
         for _, entry in ipairs(entries) do
             if (kind == "mail" and IsMail(entry.kind) or entry.kind == kind) and Enabled(entry.kind) then
                 Append(summaries, entry)
@@ -514,6 +538,58 @@ local function UpdateVisibility()
     Advance()
 end
 
+local function CompleteDelivery(entry)
+    if entry.inboxRevision == inboxRevision then
+        estimatedArrivals = estimatedArrivals + entry.arrivals
+        UpdateBadge()
+    end
+    if not options.disableFlight then PulseBadge() end
+end
+
+-- Keep the envelope in flight while the next notification gets its own row.
+local availableFlights = {}
+local function LaunchEnvelope(entry)
+    local frame = table.remove(availableFlights)
+    if not frame then
+        frame = Overlay()
+        frame.envelope = frame:CreateTexture(nil, "ARTWORK")
+        frame.envelope:SetAllPoints()
+        frame.envelope:SetTexture(envelopeTexture)
+    end
+    local x, y = originX, originY
+    local destinationX, destinationY = Destination()
+    local startSize = 150 * (symbolScales[options.popupSymbolScale] or 100) / 100
+    local elapsed = 0
+    frame:SetPoint("CENTER", root, "BOTTOMLEFT", x, y)
+    frame:SetSize(startSize, startSize)
+    frame:SetAlpha(1)
+    frame.envelope:SetRotation(0)
+    frame:Show()
+    frame:SetScript("OnUpdate", function(self, delta)
+        if leavingWorld or loadingScreen then
+            self:SetAlpha(0)
+            return
+        end
+        elapsed = elapsed + delta
+        if elapsed >= flightTime then
+            self:Hide()
+            self:SetScript("OnUpdate", nil)
+            availableFlights[#availableFlights + 1] = self
+            CompleteDelivery(entry)
+            return
+        end
+        local progress = Ease(elapsed / flightTime)
+        local arc = math.sin(math.pi * progress)
+        self:SetPoint("CENTER", root, "BOTTOMLEFT",
+            x + (destinationX - x) * progress - 32 * arc,
+            y + (destinationY - y) * progress + 46 * arc)
+        local size = startSize + (21 - startSize) * progress
+        self:SetSize(size, size)
+        self:SetAlpha(1 - Ease((progress - 0.83) / 0.17))
+        self.envelope:SetRotation(0.24 * arc)
+    end)
+end
+
 driver:SetScript("OnUpdate", function(_, delta)
     age, intro, pulse = age + delta, intro + delta, pulse + delta
     if not Enabled(current.kind) then
@@ -526,13 +602,16 @@ driver:SetScript("OnUpdate", function(_, delta)
         Increment(current)
         return
     end
-    if age >= lifetime + flightTime then
-        if UsesEnvelope(current.kind) then
-            if current.inboxRevision == inboxRevision then
-                estimatedArrivals = estimatedArrivals + current.arrivals
-                UpdateBadge()
-            end
-            PulseBadge()
+    local rapid = RapidInterval()
+    if (rapid and age >= rapid) or age >= lifetime + flightTime then
+        local envelope = UsesEnvelope(current.kind)
+        local hasArrival = current.inboxRevision == inboxRevision
+        if options.disableFlight then
+            if envelope or hasArrival then CompleteDelivery(current) end
+        elseif (rapid and envelope) or (not envelope and hasArrival) then
+            LaunchEnvelope(current)
+        elseif envelope then
+            CompleteDelivery(current)
         end
         ClosePopup()
         if sequenceCount >= (options.popupLimit or 4) and (#summaries > 0 or #live > 0) then
@@ -546,7 +625,7 @@ driver:SetScript("OnUpdate", function(_, delta)
         end
         return
     end
-    if age >= lifetime and UsesEnvelope(current.kind) and not targetX then
+    if age >= lifetime and UsesEnvelope(current.kind) and not options.disableFlight and not targetX then
         targetX, targetY = Destination()
     end
     Draw()
@@ -625,10 +704,10 @@ local function AuctionItem(item, knownID)
     return name, icon, id and tostring(id) or name
 end
 
-local function AddAuction(kind, item, owned)
+local function AddAuction(kind, item, owned, pendingArrival)
     local name, icon, identity = AuctionItem(item, owned and owned.itemID)
     local quantity = kind == "sale" and owned and owned.quantity or nil
-    Deliver(kind, name, icon, identity, nil, quantity)
+    Deliver(kind, name, icon, identity, pendingArrival, quantity)
 end
 
 local function MailSignal()
@@ -695,6 +774,7 @@ for _, event in ipairs({
     "PLAYER_INTERACTION_MANAGER_FRAME_SHOW", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE",
     "AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION", "AUCTION_HOUSE_SHOW_NOTIFICATION",
     "AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION", "AUCTION_CANCELED", "OWNED_AUCTIONS_UPDATED",
+    "AUCTION_HOUSE_AUCTION_CREATED",
 }) do
     watcher:RegisterEvent(event)
 end
@@ -780,15 +860,17 @@ local function ObservePendingMail(afterEvent)
     hadNew, lastSenders = hasNew, senders
 end
 
+local function ExpectAuctionDelivery()
+    if inboxOpen or IsMailFrameVisible() then return false end
+    local now = GetTime()
+    if now > auctionMailDeadline then pendingAuctionMail = 0 end
+    pendingAuctionMail = pendingAuctionMail + 1
+    auctionMailDeadline = now + 60
+    return true
+end
+
 local function AnnounceAuctionDelivery(kind, quantity)
-    local closedMailbox = not inboxOpen and not IsMailFrameVisible()
-    if closedMailbox then
-        local now = GetTime()
-        if now > auctionMailDeadline then pendingAuctionMail = 0 end
-        pendingAuctionMail = pendingAuctionMail + 1
-        auctionMailDeadline = now + 60
-    end
-    Deliver(kind, nil, nil, nil, closedMailbox, quantity)
+    Deliver(kind, nil, nil, nil, ExpectAuctionDelivery(), quantity)
 end
 
 -- Pair the two purchase event variants only when they identify the same item.
@@ -867,25 +949,33 @@ watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
             pendingCancellation[notification] = nil
             if GetTime() <= deadline then AnnounceAuctionDelivery("removed") end
         end
+    elseif event == "AUCTION_HOUSE_AUCTION_CREATED" then
+        Deliver("listed")
     elseif event == "AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION" then
         AnnouncePurchase("commodity", notification, IsValidMailCount(item) and item > 0 and item or nil)
     elseif event == "AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION"
         or event == "AUCTION_HOUSE_SHOW_NOTIFICATION" then
         local types = Enum.AuctionHouseNotification
         local kind
-        if notification == types.AuctionSold then
+        if notification == types.BidPlaced then
+            kind = "bid"
+        elseif notification == types.AuctionOutbid then
+            kind = "outbid"
+        elseif notification == types.AuctionSold then
             kind = "sale"
         elseif notification == types.AuctionExpired then
             kind = "expired"
         elseif notification == types.AuctionWon and event == "AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION" then
             kind = "purchase"
         end
-        if kind and auctionID then pendingCancellation[auctionID] = nil end
+        if kind and kind ~= "bid" and kind ~= "outbid" and auctionID then pendingCancellation[auctionID] = nil end
         if kind and not SeenAuction(notification, auctionID) then
             if kind == "purchase" then
                 C_Timer.After(0.18, function() AnnouncePurchase("formatted", item) end)
             else
-                AddAuction(kind, item, ownedItems[auctionID] or previousOwnedItems[auctionID])
+                local sendsMail = kind == "expired" or kind == "sale"
+                local pendingArrival = sendsMail and Enabled(kind) and ExpectAuctionDelivery()
+                AddAuction(kind, item, ownedItems[auctionID] or previousOwnedItems[auctionID], pendingArrival)
             end
         end
     elseif event == "PLAYER_LEAVING_WORLD" then
