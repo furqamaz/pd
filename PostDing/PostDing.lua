@@ -32,6 +32,10 @@ local function SummaryScope()
     if scope and scope ~= "combat" and options.instanceSummary then return "instance" end
 end
 
+local fontSizes = { 18, 22, 26, 30, 34, 38 }
+local itemIconSizes = { 32, 40, 48, 56 }
+local symbolScales = { 75, 100, 125, 150 }
+
 local function RegisterOptions(onChanged)
     local layout
     category, layout = Settings.RegisterVerticalLayoutCategory("PostDing")
@@ -54,13 +58,14 @@ local function RegisterOptions(onChanged)
         Checkbox(key .. "Sound", L("Töne stummschalten", "Mute sounds"))
     end
 
-    local function Dropdown(key, name, default, labels)
+    local function Dropdown(key, name, default, labels, suffix)
         if not labels[options[key]] then options[key] = default end
         local setting = Settings.RegisterAddOnSetting(category, "PostDing_" .. key,
             key, options, Settings.VarType.Number, name, default)
+        setting:SetValueChangedCallback(onChanged)
         Settings.CreateDropdown(category, setting, function()
             local choices = Settings.CreateControlTextContainer()
-            for value, label in ipairs(labels) do choices:Add(value, label) end
+            for value, label in ipairs(labels) do choices:Add(value, tostring(label) .. (suffix or "")) end
             return choices:GetData()
         end)
     end
@@ -69,6 +74,10 @@ local function RegisterOptions(onChanged)
     Dropdown("popupLimit", L("Pop-ups pro Folge", "Pop-ups per sequence"), 4, { "1", "2", "3", "4" })
     Dropdown("popupAnimation", L("Animation", "Animation"), 1,
         { L("Nach oben gleiten", "Slide up"), L("Nur überblenden", "Fade only") })
+
+    Dropdown("popupFontSize", L("Schriftgröße", "Font size"), 3, fontSizes)
+    Dropdown("popupItemIconSize", L("Item-Icon-Größe", "Item icon size"), 2, itemIconSizes)
+    Dropdown("popupSymbolScale", L("Größe der Pop-up-Symbole", "Pop-up symbol size"), 2, symbolScales, "%")
 
     ActivityCheckboxes("party", L("Dungeons", "Dungeons"))
     ActivityCheckboxes("raid", L("Schlachtzüge", "Raids"))
@@ -120,15 +129,20 @@ local heading = copy:CreateFontString(nil, "OVERLAY", "GameFontNormal")
 heading:SetPoint("TOP", 0, -8)
 heading:SetText(L("PostDing · Zusammenfassung", "PostDing · Summary"))
 
-local message = copy:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+local messageRow = CreateFrame("Frame", nil, copy)
+messageRow:EnableMouse(false)
+
+local message = messageRow:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
 message:SetFont(STANDARD_TEXT_FONT, 26, "OUTLINE")
 message:SetShadowColor(0, 0, 0, 1)
 message:SetShadowOffset(0, -2)
 message:SetJustifyH("CENTER")
-message:SetSpacing(3)
+message:SetWordWrap(false)
+message:SetNonSpaceWrap(false)
+message:SetMaxLines(1)
 
-local itemIcon = copy:CreateTexture(nil, "OVERLAY")
-itemIcon:SetSize(34, 34)
+local itemIcon = messageRow:CreateTexture(nil, "OVERLAY")
+itemIcon:SetPoint("LEFT", messageRow, "LEFT", 0, 0)
 itemIcon:Hide()
 
 local lifetime = 3.4
@@ -136,6 +150,7 @@ local flightTime = 0.73
 local age, intro, pulse = 0, 0, 0
 local originX, originY, targetX, targetY
 local current, count, isSummary
+local rowScale = 1
 local live = {}
 local deferred = { combat = {}, instance = {} }
 local summaries = {}
@@ -289,22 +304,39 @@ end
 
 local function Render()
     local hasIcon = current.icon ~= nil
-    local width = math.min(680, root:GetWidth() - 24)
-    copy:SetWidth(width)
+    local configuredIconSize = itemIconSizes[options.popupItemIconSize] or 40
+    local iconSpace = hasIcon and configuredIconSize + 10 or 0
+    local maxWidth = math.max(1, root:GetWidth() - 48)
+    local availableTextWidth = math.max(1, maxWidth / 1.05 - iconSpace)
+    local fontSize = fontSizes[options.popupFontSize] or 26
+
     heading:SetShown(isSummary == true)
-    message:ClearAllPoints()
-    local top = isSummary and -29 or -12
-    message:SetPoint("TOPLEFT", copy, "TOPLEFT", hasIcon and 58 or 18, top)
-    message:SetPoint("TOPRIGHT", copy, "TOPRIGHT", -18, top)
+    message:SetFont(STANDARD_TEXT_FONT, fontSize, "OUTLINE")
     message:SetText(TextFor(current, count))
+    local textWidth = message:GetUnboundedStringWidth()
+    if textWidth + 3 > availableTextWidth then
+        fontSize = math.max(8, math.floor(fontSize * (availableTextWidth - 3) / textWidth))
+        message:SetFont(STANDARD_TEXT_FONT, fontSize, "OUTLINE")
+        textWidth = message:GetUnboundedStringWidth()
+    end
+    textWidth = math.ceil(textWidth) + 3
+    rowScale = math.min(1, maxWidth / ((textWidth + iconSpace) * 1.05))
+    message:SetWidth(textWidth)
+    message:ClearAllPoints()
+    message:SetPoint("LEFT", messageRow, "LEFT", iconSpace, 0)
+
     if hasIcon then
-        local textWidth = math.min(message:GetStringWidth(), width - 76)
-        itemIcon:ClearAllPoints()
-        itemIcon:SetPoint("CENTER", message, "CENTER", -textWidth / 2 - 22, 0)
+        itemIcon:SetSize(configuredIconSize, configuredIconSize)
         itemIcon:SetTexture(current.icon)
     end
     itemIcon:SetShown(hasIcon)
-    copy:SetHeight(math.max(38, message:GetStringHeight()) + (isSummary and 43 or 25))
+
+    local rowHeight = math.max(hasIcon and configuredIconSize or 0, math.ceil(message:GetStringHeight()))
+    local top = isSummary and 28 or 12
+    messageRow:SetSize(textWidth + iconSpace, rowHeight)
+    messageRow:SetPoint("TOP", copy, "TOP", 0, -top)
+    copy:SetSize(math.min(maxWidth, math.max(250, (textWidth + iconSpace) * rowScale * 1.05 + 30)),
+        rowHeight * rowScale + top + 14)
 end
 
 local function Draw()
@@ -313,14 +345,16 @@ local function Draw()
     local arc = math.sin(math.pi * flight)
     local appear = Ease(intro / 0.22)
     local bump = math.sin(math.pi * math.min(1, pulse / 0.24))
-    local iconSize = mail and (150 - 129 * flight) or 94
+    local symbolScale = (symbolScales[options.popupSymbolScale] or 100) / 100
+    local fullIconSize = (mail and 150 or 94) * symbolScale
+    local iconSize = mail and (fullIconSize + (21 - fullIconSize) * flight) or fullIconSize
     local size = iconSize * (0.92 + 0.08 * appear)
     local offset = 0
     if options.popupAnimation == 1 then
         local fadeOut = Ease((age - lifetime) / 0.40)
         offset = 22 * (appear - 1 + fadeOut)
     end
-    copy:SetPoint("TOP", driver, "CENTER", 0, -53 + offset)
+    copy:SetPoint("TOP", driver, "CENTER", 0, -(fullIconSize / 2 + 6) + offset)
     local x, y = originX, originY
     if not targetX then y = y + offset end
     if targetX then
@@ -332,7 +366,7 @@ local function Draw()
     letter:SetSize(size, size)
     letter:SetAlpha(appear * (1 - (mail and Ease((flight - 0.83) / 0.17) or flight)))
     seal:SetRotation(mail and 0.24 * arc or 0)
-    message:SetScale(1 + 0.045 * bump)
+    messageRow:SetScale(rowScale * (1 + 0.045 * bump))
     copy:SetAlpha(appear * (1 - Ease((age - lifetime) / 0.40)))
 end
 
@@ -811,6 +845,7 @@ watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
                     if not Enabled(queue[index].kind) then table.remove(queue, index) end
                 end
             end
+            if current then Render() end
             UpdateVisibility()
         end)
     elseif event == "PLAYER_REGEN_DISABLED" then

@@ -43,13 +43,18 @@ function methods:GetHeight() return self.height or 600 end
 function methods:SetWidth(width) self.width = width end
 function methods:SetHeight(height) self.height = height end
 function methods:GetStringHeight() return 30 end
-function methods:GetStringWidth() return 230 end
+function methods:GetUnboundedStringWidth() return #(self.text or "") * (self.fontSize or 26) * 0.5 end
+function methods:SetFont(_, size) self.fontSize = size end
+function methods:SetSize(width, height) self.width, self.height = width, height end
+function methods:SetWordWrap(value) self.wordWrap = value end
+function methods:SetNonSpaceWrap(value) self.nonSpaceWrap = value end
+function methods:SetMaxLines(value) self.maxLines = value end
 function methods:SetTexture(texture) self.texture = texture end
 function methods:SetText(text) self.text = text end
 function methods:SetAlpha(alpha) self.alpha = alpha end
 function methods:SetScale(scale) self.scale = scale end
-for _, name in ipairs({ "SetSize", "ClearAllPoints", "SetAllPoints", "SetFrameStrata",
-    "SetFrameLevel", "EnableMouse", "SetHorizTile", "SetVertTile", "SetFont",
+for _, name in ipairs({ "ClearAllPoints", "SetAllPoints", "SetFrameStrata",
+    "SetFrameLevel", "EnableMouse", "SetHorizTile", "SetVertTile",
     "SetShadowColor", "SetShadowOffset", "SetTextColor", "SetJustifyH", "SetSpacing",
     "SetRotation" }) do
     methods[name] = function() end
@@ -188,8 +193,8 @@ end
 local function expectItemIcon(id)
     for _, object in ipairs(frames) do
         if object:IsVisible() and object.texture == id then
-            assert(object.point[4] < 0)
-            return
+            assert(object.point[1] == "LEFT" and object.point[2] == object.parent)
+            return object
         end
     end
     error("Missing visible item texture: " .. id)
@@ -610,6 +615,21 @@ expectItemIcon(102592)
 start({ popupAnimation = 2 })
 auction("AuctionExpired", "Wollstoff", 112)
 assert(texture("Hourglass.tga").parent.point[5] == 300)
+
+-- The text and larger item texture share a row, with the multiplier at the end.
+start({ popupFontSize = 6, popupItemIconSize = 4, popupSymbolScale = 4 })
+UIParent:SetWidth(430)
+auction("AuctionSold", "Dickes Leder", 130)
+local label = assert(textObject("„Dickes Leder“ verkauft (1×)"))
+local saleIcon = expectItemIcon(104304)
+assert(label.maxLines == 1 and label.wordWrap == false and label.nonSpaceWrap == false)
+assert(label.text:match("%(1×%)$") and label.fontSize < 38)
+assert(saleIcon.width == 56 and saleIcon.parent == label.parent and saleIcon.point[5] == 0)
+assert(label.point[1] == "LEFT" and label.point[4] == 66 and label.point[5] == 0)
+advance(0.3)
+assert(texture("Coins.tga").parent.width == 141)
+settings.popupItemIconSize.change(1)
+assert(saleIcon.width == 32 and label.point[4] == 42)
 
 for command, expected in pairs({
     ["test kauf"] = "Du hast Post von der Auktion erhalten.",
