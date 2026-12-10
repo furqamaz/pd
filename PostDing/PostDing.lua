@@ -658,6 +658,14 @@ local function SeenAuction(notification, auctionID)
     return false
 end
 
+-- Only attribute a cancellation confirmation to a cancellation we requested.
+local pendingCancellation = {}
+hooksecurefunc(C_AuctionHouse, "CancelAuction", function(auctionID)
+    if type(auctionID) == "number" and auctionID > 0 then
+        pendingCancellation[auctionID] = GetTime() + 30
+    end
+end)
+
 watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
     if event == "ADDON_LOADED" and notification == "PostDing" then
         PostDingSettings = type(PostDingSettings) == "table" and PostDingSettings or {}
@@ -683,7 +691,11 @@ watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
         inCombat = false
         UpdateVisibility()
     elseif event == "AUCTION_CANCELED" then
-        if not SeenAuction(event, notification) then Deliver("removed") end
+        local deadline = pendingCancellation[notification]
+        if deadline then
+            pendingCancellation[notification] = nil
+            if GetTime() <= deadline then Deliver("removed") end
+        end
     elseif event == "AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION" then
         -- The second argument is stack size, not the number of purchases.
         AddAuction("purchase", notification)
@@ -698,8 +710,10 @@ watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
         elseif notification == types.AuctionWon then
             kind = "purchase"
         end
+        if kind and auctionID then pendingCancellation[auctionID] = nil end
         if kind and not SeenAuction(notification, auctionID) then AddAuction(kind, item) end
     elseif event == "PLAYER_ENTERING_WORLD" then
+        pendingCancellation = {}
         if not lastSenders then
             local hasNew, _, senders = MailSignal()
             hadNew, lastSenders = hasNew, senders

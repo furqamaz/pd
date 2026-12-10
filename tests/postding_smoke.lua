@@ -140,6 +140,14 @@ local function advance(duration)
     end
 end
 
+function hooksecurefunc(object, method, callback)
+    local original = object[method]
+    object[method] = function(...)
+        original(...)
+        callback(...)
+    end
+end
+
 local function start(savedOptions, savedMailbox, oldSenders)
     frames, timers, sounds, settings = {}, {}, {}, {}
     time, activity, combat, opened = 0, "none", false, nil
@@ -148,6 +156,7 @@ local function start(savedOptions, savedMailbox, oldSenders)
     UIParent, Minimap, SlashCmdList = frame(), frame(), {}
     MinimapCluster = { IndicatorFrame = { MailFrame = frame(Minimap) } }
     MinimapCluster.IndicatorFrame.MailFrame:Hide()
+    C_AuctionHouse = { CancelAuction = function() end }
     dofile("PostDing/PostDing.lua")
     fire("ADDON_LOADED", "PostDing")
     fire("PLAYER_ENTERING_WORLD")
@@ -231,7 +240,15 @@ expect("|T102592:34:34:0:0|t")
 advance(4.3)
 assert(#sounds == 3)
 
+start()
+fire("AUCTION_CANCELED", 15)
+auction("AuctionSold", "Dickes Leder", 15)
+expect("„Dickes Leder“ verkauft (1×)")
+advance(9)
+assert(#sounds == 1 and not textObject("Rücksendung: Auktion abgebrochen"))
+
 start(nil, { total = 2 })
+C_AuctionHouse.CancelAuction(15)
 fire("AUCTION_CANCELED", 15)
 fire("AUCTION_CANCELED", 15)
 expect("Rücksendung: Auktion abgebrochen")
