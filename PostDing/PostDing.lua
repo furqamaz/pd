@@ -1,0 +1,689 @@
+local root = UIParent
+local asset = "Interface\\AddOns\\PostDing\\"
+local de = GetLocale() == "deDE"
+local function L(german, english)
+    if de then return german end
+    return english
+end
+
+local options = {}
+local category
+local activity
+local activities = { party = true, raid = true, pvp = true, arena = true }
+local inCombat = false
+
+local function Scope()
+    if activities[activity] then
+        return activity == "arena" and "pvp" or activity
+    end
+    if inCombat and (not activity or activity == "none") then
+        return "combat"
+    end
+end
+
+local function Muted(channel)
+    local scope = Scope()
+    return scope and options[scope .. channel]
+end
+
+local function SummaryScope()
+    local scope = Scope()
+    if scope == "combat" and options.combatSummary then return "combat" end
+    if scope and scope ~= "combat" and options.instanceSummary then return "instance" end
+end
+
+local function RegisterOptions(onChanged)
+    local layout
+    category, layout = Settings.RegisterVerticalLayoutCategory("PostDing")
+
+    local function Section(name)
+        layout:AddInitializer(CreateSettingsListSectionHeaderInitializer(name))
+    end
+
+    local function Checkbox(key, name, tooltip)
+        if type(options[key]) ~= "boolean" then options[key] = false end
+        local setting = Settings.RegisterAddOnSetting(category, "PostDing_" .. key,
+            key, options, Settings.VarType.Boolean, name, false)
+        setting:SetValueChangedCallback(onChanged)
+        Settings.CreateCheckbox(category, setting, tooltip)
+    end
+
+    local function ActivityCheckboxes(key, name)
+        Section(name)
+        Checkbox(key .. "Popup", L("Pop-ups ausblenden", "Hide pop-ups"))
+        Checkbox(key .. "Sound", L("Töne stummschalten", "Mute sounds"))
+    end
+
+    ActivityCheckboxes("party", L("Dungeons", "Dungeons"))
+    ActivityCheckboxes("raid", L("Schlachtzüge", "Raids"))
+    ActivityCheckboxes("pvp", L("Schlachtfelder und Arenen", "Battlegrounds and arenas"))
+
+    Section(L("Instanz-Zusammenfassung", "Instance summary"))
+    Checkbox("instanceSummary", L("Zusammenfassung nach dem Verlassen anzeigen", "Show a summary after leaving"),
+        L("Sammelt Meldungen in Dungeons, Schlachtzügen, Schlachtfeldern und Arenen.",
+            "Collects notifications in dungeons, raids, battlegrounds, and arenas."))
+
+    ActivityCheckboxes("combat", L("Kampf in der offenen Welt", "Open-world combat"))
+    Checkbox("combatSummary", L("Zusammenfassung nach dem Kampf anzeigen", "Show a summary after combat"),
+        L("Sammelt Meldungen während eines laufenden Kampfes.", "Collects notifications during combat."))
+
+    Section(L("Auktionshaus", "Auction House"))
+    Checkbox("hideSales", L("Verkaufsmeldungen ausschalten", "Disable sale notifications"))
+    Checkbox("hideExpired", L("Ablaufmeldungen ausschalten", "Disable expiry notifications"))
+    Settings.RegisterAddOnCategory(category)
+end
+
+local function Overlay()
+    local frame = CreateFrame("Frame", nil, root)
+    frame:SetFrameStrata("TOOLTIP")
+    frame:SetFrameLevel(100)
+    frame:EnableMouse(false)
+    return frame
+end
+
+local driver = Overlay()
+driver:SetSize(1, 1)
+driver:SetPoint("CENTER", 0, 115)
+local letter = Overlay()
+local seal = letter:CreateTexture(nil, "ARTWORK")
+seal:SetAllPoints()
+local envelopeTexture = asset .. "Envelope.tga"
+local coinsTexture = asset .. "Coins.tga"
+local hourglassTexture = asset .. "Hourglass.tga"
+seal:SetHorizTile(false)
+seal:SetVertTile(false)
+
+local copy = Overlay()
+copy:SetSize(660, 240)
+copy:SetPoint("TOP", driver, "CENTER", 0, -53)
+local shade = copy:CreateTexture(nil, "BACKGROUND")
+shade:SetAllPoints()
+shade:SetTexture(asset .. "Shade.tga")
+
+local heading = copy:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+heading:SetPoint("TOP", 0, -8)
+heading:SetText(L("PostDing · Zusammenfassung", "PostDing · Summary"))
+
+local message = copy:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+message:SetFont(STANDARD_TEXT_FONT, 26, "OUTLINE")
+message:SetShadowColor(0, 0, 0, 1)
+message:SetShadowOffset(0, -2)
+message:SetJustifyH("CENTER")
+message:SetSpacing(3)
+
+local lifetime = 3.4
+local flightTime = 0.73
+local age, intro, pulse = 0, 0, 0
+local originX, originY, targetX, targetY
+local current, count, isSummary
+local live = {}
+local deferred = { combat = {}, instance = {} }
+local summaries = {}
+local Advance
+
+local function Ease(x)
+    x = math.max(0, math.min(1, x))
+    return x * x * (3 - 2 * x)
+end
+
+local function Centre(frame)
+    local x, y = frame:GetCenter()
+    if x and y then
+        local scale = frame:GetEffectiveScale() / root:GetEffectiveScale()
+        return x * scale, y * scale
+    end
+end
+
+local function MailIcon()
+    local indicator = MinimapCluster and MinimapCluster.IndicatorFrame
+    return (indicator and indicator.MailFrame) or MiniMapMailFrame
+end
+
+local badge, badgeText, badgeParent, fallbackMailIcon
+local mailboxCount
+
+local function Destination()
+    local icon = MailIcon()
+    local destination = icon and icon:IsVisible() and icon
+        or fallbackMailIcon and fallbackMailIcon:IsVisible() and fallbackMailIcon
+        or Minimap
+    if destination then
+        local x, y = Centre(destination)
+        if x and y then return x, y end
+    end
+    return root:GetWidth() - 42, root:GetHeight() - 42
+end
+
+local badgePulseTime
+local badgePulseDuration = 0.42
+
+local function AnimateBadge(self, delta)
+    badgePulseTime = badgePulseTime + delta
+    local progress = math.min(1, badgePulseTime / badgePulseDuration)
+    self:SetScale(1 + 0.34 * math.sin(math.pi * progress))
+    if progress == 1 then
+        self:SetScript("OnUpdate", nil)
+        self:SetScale(1)
+    end
+end
+
+local function UpdateBadge()
+    if not Minimap then return end
+    if not badge then
+        fallbackMailIcon = CreateFrame("Frame", nil, Minimap)
+        fallbackMailIcon:SetFrameStrata("HIGH")
+        fallbackMailIcon:SetSize(26, 26)
+        fallbackMailIcon:SetPoint("TOPRIGHT", Minimap, "TOPRIGHT", -5, -12)
+        fallbackMailIcon:EnableMouse(false)
+        local envelope = fallbackMailIcon:CreateTexture(nil, "ARTWORK")
+        envelope:SetAllPoints()
+        envelope:SetTexture(envelopeTexture)
+        fallbackMailIcon:Hide()
+
+        badge = CreateFrame("Frame", nil, Minimap)
+        badge:SetFrameStrata("HIGH")
+        badge:SetFrameLevel(50)
+        badge:SetSize(22, 22)
+        badge:EnableMouse(false)
+
+        local background = badge:CreateTexture(nil, "BACKGROUND")
+        background:SetAllPoints()
+        background:SetTexture(asset .. "MailBadge.tga")
+
+        badgeText = badge:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        badgeText:SetPoint("CENTER", 0, 0)
+        badgeText:SetTextColor(1, 1, 1)
+        badgeText:SetShadowColor(0, 0, 0, 0.8)
+        badgeText:SetShadowOffset(0, -1)
+    end
+    if not mailboxCount or mailboxCount <= 0 then
+        badge:SetScript("OnUpdate", nil)
+        badge:SetScale(1)
+        badge:Hide()
+        fallbackMailIcon:Hide()
+        return
+    end
+    local icon = MailIcon()
+    local nativeVisible = icon and icon:IsVisible()
+    fallbackMailIcon:SetShown(not nativeVisible)
+    local anchor = nativeVisible and icon or fallbackMailIcon
+    if anchor ~= badgeParent then
+        badgeParent = anchor
+        badge:ClearAllPoints()
+        badge:SetPoint("CENTER", anchor, "BOTTOMRIGHT", -1, 1)
+    end
+    local label = mailboxCount >= 99 and "99+" or tostring(mailboxCount)
+    badgeText:SetFont(STANDARD_TEXT_FONT, #label > 2 and 9 or 12, "OUTLINE")
+    badgeText:SetText(label)
+    badge:Show()
+end
+
+local function PulseBadge()
+    if badge and mailboxCount and mailboxCount > 0 then
+        badgePulseTime = 0
+        badge:SetScale(1)
+        badge:SetScript("OnUpdate", AnimateBadge)
+    end
+end
+
+local function IsMail(kind)
+    return kind == "mail" or kind == "auction" or kind == "cancelled"
+end
+
+local function TextFor(entry, n)
+    local kind, name = entry.kind, entry.name
+    if kind == "cancelled" then
+        if n == 1 then
+            return L("Du hast eine Rückerstattung von der Auktion erhalten. (1×)", "You received an auction refund. (1×)")
+        end
+        return L("Du hast Rückerstattungen von der Auktion erhalten. (%d×)", "You received auction refunds. (%d×)"):format(n)
+    elseif kind == "auction" then
+        return L("Du hast Post vom Auktionshaus erhalten. (%d×)", "You received mail from the Auction House. (%d×)"):format(n)
+    elseif kind == "purchase" then
+        if name then return L("„%s“ gekauft (%d×)", "“%s” purchased (%d×)"):format(name, n) end
+        return L("Auktionshaus · Gekauft (%d×)", "Auction House · Purchased (%d×)"):format(n)
+    elseif kind == "sale" then
+        if name then return L("„%s“ verkauft (%d×)", "“%s” sold (%d×)"):format(name, n) end
+        return L("Auktionshaus · Verkauft (%d×)", "Auction House · Sold (%d×)"):format(n)
+    elseif kind == "expired" then
+        if name then return L("Auktion für „%s“ abgelaufen (%d×)", "Auction for “%s” expired (%d×)"):format(name, n) end
+        return L("Auktionshaus · Abgelaufen (%d×)", "Auction House · Expired (%d×)"):format(n)
+    elseif name then
+        return L("Du hast Post von %s erhalten. (%d×)", "You received mail from %s. (%d×)"):format(name, n)
+    end
+    return L("Du hast Post erhalten. (%d×)", "You received mail. (%d×)"):format(n)
+end
+
+local function Render()
+    local text = TextFor(current, count)
+    if current.icon then text = ("|T%s:34:34:0:0|t  %s"):format(current.icon, text) end
+    copy:SetWidth(math.min(680, root:GetWidth() - 24))
+    heading:SetShown(isSummary == true)
+    message:ClearAllPoints()
+    message:SetPoint("TOPLEFT", copy, "TOPLEFT", 18, isSummary and -29 or -12)
+    message:SetPoint("TOPRIGHT", copy, "TOPRIGHT", -18, isSummary and -29 or -12)
+    message:SetText(text)
+    copy:SetHeight(math.max(38, message:GetStringHeight()) + (isSummary and 43 or 25))
+end
+
+local function Draw()
+    local mail = IsMail(current.kind)
+    local flight = Ease((age - lifetime) / flightTime)
+    local arc = math.sin(math.pi * flight)
+    local appear = Ease(intro / 0.22)
+    local bump = math.sin(math.pi * math.min(1, pulse / 0.24))
+    local iconSize = mail and (150 - 129 * flight) or 94
+    local size = iconSize * (0.92 + 0.08 * appear)
+    local x, y = originX, originY
+    if targetX then
+        x = x + (targetX - x) * flight - 32 * arc
+        y = y + (targetY - y) * flight + 46 * arc
+    end
+    letter:ClearAllPoints()
+    letter:SetPoint("CENTER", root, "BOTTOMLEFT", x, y)
+    letter:SetSize(size, size)
+    letter:SetAlpha(appear * (1 - (mail and Ease((flight - 0.83) / 0.17) or flight)))
+    seal:SetRotation(mail and 0.24 * arc or 0)
+    message:SetScale(1 + 0.045 * bump)
+    copy:SetAlpha(appear * (1 - Ease((age - lifetime) / 0.40)))
+end
+
+local function ClosePopup()
+    driver:Hide()
+    letter:Hide()
+    copy:Hide()
+    current, count, isSummary = nil, nil, nil
+end
+
+local sounds = {
+    mail = "Ding.ogg", auction = "Ding.ogg", cancelled = "Ding.ogg",
+    purchase = "Ding.ogg", sale = "Sale.ogg", expired = "Expired.ogg",
+}
+
+local function Enabled(kind)
+    return not ((kind == "sale" and options.hideSales) or (kind == "expired" and options.hideExpired))
+end
+
+local function Sound(kind)
+    if Enabled(kind) and not Muted("Sound") then
+        PlaySoundFile(asset .. sounds[kind], "Master")
+    end
+end
+
+local function StartPopup(entry, summary)
+    current, count, isSummary = entry, 1, summary
+    age, intro, pulse = 0, 0, 0.24
+    originX, originY = Centre(driver)
+    if not originX then
+        originX, originY = root:GetWidth() / 2, root:GetHeight() / 2 + 115
+    end
+    targetX, targetY = nil, nil
+    seal:SetTexture(IsMail(entry.kind) and envelopeTexture
+        or entry.kind == "expired" and hourglassTexture or coinsTexture)
+    letter:Show()
+    copy:Show()
+    driver:Show()
+    Render()
+    Draw()
+    Sound(entry.kind)
+end
+
+local function Increment(entry)
+    count = count + 1
+    current.icon = current.icon or entry.icon
+    age, pulse = 0, 0
+    Render()
+    Draw()
+    Sound(entry.kind)
+end
+
+local function Matches(first, second)
+    return first.kind == second.kind and first.key == second.key
+        and (first.key ~= nil or IsMail(first.kind))
+end
+
+local function Append(queue, entry, groupAll)
+    for index = #queue, groupAll and 1 or math.max(1, #queue), -1 do
+        local group = queue[index]
+        if Matches(group, entry) then
+            group.remaining = group.remaining + entry.remaining
+            group.icon = group.icon or entry.icon
+            return
+        end
+    end
+    queue[#queue + 1] = entry
+end
+
+local function Deliver(kind, name, icon, key)
+    if not Enabled(kind) then return end
+    local entry = {
+        kind = kind, name = name and name:gsub("|", "||"), icon = icon,
+        key = key or name, remaining = 1,
+    }
+    local scope = SummaryScope()
+    if scope then
+        Append(deferred[scope], entry, true)
+    elseif Muted("Popup") then
+        Sound(kind)
+    elseif current and not isSummary and age < lifetime and Matches(current, entry) then
+        Increment(entry)
+    else
+        Append(live, entry)
+        Advance()
+    end
+end
+
+Advance = function()
+    if current or SummaryScope() or Muted("Popup") then return end
+    local queue = #summaries > 0 and summaries or live
+    while #queue > 0 do
+        local entry = table.remove(queue, 1)
+        if Enabled(entry.kind) then
+            entry.remaining = entry.remaining - 1
+            StartPopup(entry, queue == summaries)
+            return
+        end
+    end
+    if queue == summaries then Advance() end
+end
+
+local function ReleaseSummary(scope)
+    local entries = deferred[scope]
+    -- Preserve first arrival order within each section.
+    for _, kind in ipairs({ "mail", "sale", "expired", "purchase" }) do
+        for _, entry in ipairs(entries) do
+            if (kind == "mail" and IsMail(entry.kind) or entry.kind == kind) and Enabled(entry.kind) then
+                Append(summaries, entry)
+            end
+        end
+    end
+    deferred[scope] = {}
+end
+
+local function UpdateVisibility()
+    if SummaryScope() ~= "combat" then ReleaseSummary("combat") end
+    if not activities[activity] or not options.instanceSummary then ReleaseSummary("instance") end
+    if current and not Enabled(current.kind) then ClosePopup() end
+    local blocked = Muted("Popup") or SummaryScope()
+    if current then
+        if blocked and not isSummary then
+            ClosePopup()
+        else
+            driver:SetShown(not blocked)
+            letter:SetShown(not blocked)
+            copy:SetShown(not blocked)
+        end
+    end
+    Advance()
+end
+
+driver:SetScript("OnUpdate", function(_, delta)
+    age, intro, pulse = age + delta, intro + delta, pulse + delta
+    if not Enabled(current.kind) then
+        ClosePopup()
+        Advance()
+        return
+    end
+    if current.remaining > 0 and age >= 0.65 then
+        current.remaining = current.remaining - 1
+        Increment(current)
+        return
+    end
+    if age >= lifetime + flightTime then
+        if IsMail(current.kind) then PulseBadge() end
+        ClosePopup()
+        Advance()
+        return
+    end
+    if age >= lifetime and IsMail(current.kind) and not targetX then
+        targetX, targetY = Destination()
+    end
+    Draw()
+end)
+ClosePopup()
+
+local function IsAuctionHouse(sender)
+    return type(sender) == "string" and sender ~= ""
+        and (sender == AUCTION_HOUSE or sender == "Auktionshaus" or sender == "Auction House")
+end
+
+local function IsAuctionReturn(sender, subject, canReply)
+    local template = AUCTION_REMOVED_MAIL_SUBJECT
+    if canReply or not IsAuctionHouse(sender) or type(subject) ~= "string"
+        or type(template) ~= "string" or template == "" then
+        return false
+    end
+    local first, last = template:find("%%[1-9]%d*%$s")
+    if not first then first, last = template:find("%s", 1, true) end
+    if not first then return subject == template end
+
+    local prefix, suffix = template:sub(1, first - 1), template:sub(last + 1)
+    return #prefix + #suffix > 0 and #subject > #prefix + #suffix
+        and subject:sub(1, #prefix) == prefix
+        and (suffix == "" or subject:sub(-#suffix) == suffix)
+end
+
+local function AddMail(sender, invoice, subject, canReply)
+    if IsAuctionReturn(sender, subject, canReply) then
+        Deliver("cancelled")
+    elseif invoice == "buyer" or invoice == "seller" or (not canReply and IsAuctionHouse(sender)) then
+        Deliver("auction")
+    else
+        Deliver("mail", sender)
+    end
+end
+
+local function AuctionItem(item)
+    if type(item) ~= "number" and (type(item) ~= "string" or item == "") then return end
+    local name, id
+    if type(item) == "number" then
+        id = item
+        name = C_Item.GetItemNameByID(id)
+    else
+        name = item:match("|h%[(.-)%]|h") or item
+        id = tonumber(item:match("|Hitem:(%d+)"))
+    end
+    if not name or name == "" then return end
+    local resolvedID, _, _, _, icon = C_Item.GetItemInfoInstant(id or name)
+    return name, icon, (id or resolvedID) and tostring(id or resolvedID) or name
+end
+
+local function AddAuction(kind, item)
+    local name, icon, identity = AuctionItem(item)
+    Deliver(kind, name, kind ~= "expired" and icon or nil, identity)
+end
+
+local function MailSignal()
+    local first, second, third = GetLatestThreeSenders()
+    local names = {}
+    if first then names[first] = true end
+    if second then names[second] = true end
+    if third then names[third] = true end
+    return HasNewMail(), first, names
+end
+
+-- Headers have no stable mail ID. Compare sender/subject multiplicity so a
+-- reorder, read or attachment change cannot turn an old letter into new mail.
+local function InboxHeaders(loaded)
+    local headers, counts = {}, {}
+    for index = 1, loaded do
+        local _, _, sender, subject, _, _, _, _, _, _, _, canReply = GetInboxHeaderInfo(index)
+        if sender or subject then
+            local key = table.concat({ sender or "", subject or "", tostring(canReply == true) }, "\031")
+            headers[#headers + 1] = {
+                sender = sender, subject = subject, canReply = canReply,
+                invoice = GetInboxInvoiceInfo(index), key = key,
+            }
+            counts[key] = (counts[key] or 0) + 1
+        end
+    end
+    return headers, counts
+end
+
+local watcher = CreateFrame("Frame")
+for _, event in ipairs({
+    "ADDON_LOADED", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED",
+    "PLAYER_ENTERING_WORLD", "PLAYER_LEAVING_WORLD", "UPDATE_PENDING_MAIL",
+    "MAIL_SHOW", "MAIL_CLOSED", "MAIL_INBOX_UPDATE",
+    "AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION", "AUCTION_HOUSE_SHOW_NOTIFICATION",
+    "AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION",
+}) do
+    watcher:RegisterEvent(event)
+end
+
+local quietUntil, inboxOpen, lastTotal = math.huge, false, nil
+local lastHeaders = {}
+local hadNew, lastSenders
+local recentAuctions = {}
+
+local function ResetMailSignal()
+    local hasNew, _, senders = MailSignal()
+    hadNew, lastSenders = hasNew, senders
+end
+
+local function SeenAuction(notification, auctionID)
+    if not auctionID or auctionID == 0 then return false end
+    local key = notification .. ":" .. auctionID
+    if recentAuctions[key] then return true end
+    recentAuctions[key] = true
+    C_Timer.After(30, function() recentAuctions[key] = nil end)
+    return false
+end
+
+watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
+    if event == "ADDON_LOADED" and notification == "PostDing" then
+        PostDingSettings = type(PostDingSettings) == "table" and PostDingSettings or {}
+        options = PostDingSettings
+        PostDingMailbox = type(PostDingMailbox) == "table" and PostDingMailbox or {}
+        local saved = PostDingMailbox.total
+        if type(saved) == "number" and saved >= 0 and saved < math.huge and saved % 1 == 0 then
+            mailboxCount = saved
+        end
+        watcher:UnregisterEvent("ADDON_LOADED")
+        RegisterOptions(function()
+            for _, queue in ipairs({ live, summaries, deferred.combat, deferred.instance }) do
+                for index = #queue, 1, -1 do
+                    if not Enabled(queue[index].kind) then table.remove(queue, index) end
+                end
+            end
+            UpdateVisibility()
+        end)
+    elseif event == "PLAYER_REGEN_DISABLED" then
+        inCombat = true
+        UpdateVisibility()
+    elseif event == "PLAYER_REGEN_ENABLED" then
+        inCombat = false
+        UpdateVisibility()
+    elseif event == "AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION" then
+        -- The second argument is stack size, not the number of purchases.
+        AddAuction("purchase", notification)
+    elseif event == "AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION"
+        or event == "AUCTION_HOUSE_SHOW_NOTIFICATION" then
+        local types = Enum.AuctionHouseNotification
+        local kind
+        if notification == types.AuctionSold then
+            kind = "sale"
+        elseif notification == types.AuctionExpired then
+            kind = "expired"
+        elseif notification == types.AuctionWon then
+            kind = "purchase"
+        end
+        if kind and not SeenAuction(notification, auctionID) then AddAuction(kind, item) end
+    elseif event == "PLAYER_LEAVING_WORLD" then
+        quietUntil = math.huge
+    elseif event == "PLAYER_ENTERING_WORLD" then
+        quietUntil = GetTime() + 1
+        ResetMailSignal()
+        UpdateBadge()
+        C_Timer.After(1, UpdateBadge)
+        local _, instanceType = IsInInstance()
+        activity = instanceType
+        inCombat = InCombatLockdown()
+        UpdateVisibility()
+    elseif event == "MAIL_SHOW" then
+        inboxOpen, lastTotal, lastHeaders = true, nil, {}
+        ResetMailSignal()
+    elseif event == "MAIL_CLOSED" then
+        inboxOpen, lastTotal, lastHeaders = false, nil, {}
+        ResetMailSignal()
+        UpdateBadge()
+        C_Timer.After(0, UpdateBadge)
+        quietUntil = math.max(quietUntil, GetTime() + 0.4)
+    elseif event == "MAIL_INBOX_UPDATE" and inboxOpen then
+        local loaded, total = GetInboxNumItems()
+        if type(total) == "number" and total >= 0 and total < math.huge and total % 1 == 0 then
+            local headers, counts = InboxHeaders(loaded or 0)
+            if lastTotal and total > lastTotal then
+                local remaining = total - lastTotal
+                for _, header in ipairs(lastHeaders.complete and headers or {}) do
+                    local old = lastHeaders[header.key] or 0
+                    if old > 0 then
+                        lastHeaders[header.key] = old - 1
+                    elseif remaining > 0 then
+                        AddMail(header.sender, header.invoice, header.subject, header.canReply)
+                        remaining = remaining - 1
+                    end
+                end
+                for _ = 1, remaining do AddMail() end
+            end
+            counts.complete = #headers == total
+            lastTotal, lastHeaders = total, counts
+            mailboxCount = total
+            PostDingMailbox.total = total
+            UpdateBadge()
+        end
+    elseif event == "UPDATE_PENDING_MAIL" then
+        local hasNew, sender, senders = MailSignal()
+        -- Closed-mailbox updates contain no stable message ID or total count.
+        if not inboxOpen and GetTime() >= quietUntil and hasNew
+            and (not hadNew or sender and not lastSenders[sender]) then
+            AddMail(sender)
+        end
+        hadNew, lastSenders = hasNew, senders
+        UpdateBadge()
+        C_Timer.After(0, UpdateBadge)
+    end
+end)
+
+local function ExampleItem()
+    return C_Item.GetItemNameByID(4304) and 4304
+        or ("|Hitem:4304|h[%s]|h"):format(L("Dickes Leder", "Thick Leather"))
+end
+
+SLASH_POSTDING1 = "/postding"
+SlashCmdList.POSTDING = function(command)
+    command = command:match("^%s*(.-)%s*$"):lower()
+    if command == "" and category then
+        Settings.OpenToCategory(category:GetID())
+    elseif command == "test" then
+        AddMail(UnitName("player"))
+        C_Timer.After(0.6, function() AddMail(UnitName("player")) end)
+        C_Timer.After(1.2, function() AddMail(UnitName("player")) end)
+    elseif command == "test kauf" then
+        AddAuction("purchase", ExampleItem())
+    elseif command == "test verkauf" then
+        AddAuction("sale", ExampleItem())
+    elseif command == "test abbruch" then
+        Deliver("cancelled")
+    elseif command == "test abgelaufen" then
+        AddAuction("expired", ExampleItem())
+    elseif command == "test zusammenfassung" then
+        local name, icon, key = AuctionItem(ExampleItem())
+        for _, entry in ipairs({
+            { kind = "mail", name = UnitName("player"), remaining = 3 },
+            { kind = "sale", name = name, icon = icon, key = key, remaining = 3 },
+            { kind = "expired", name = name, key = key, remaining = 3 },
+        }) do
+            if Enabled(entry.kind) then summaries[#summaries + 1] = entry end
+        end
+        Advance()
+    elseif command == "test auktion" then
+        AddAuction("purchase", ExampleItem())
+        AddAuction("sale", ExampleItem())
+        AddAuction("expired", ExampleItem())
+        AddMail(AUCTION_HOUSE or L("Auktionshaus", "Auction House"))
+        Deliver("cancelled")
+    else
+        print("PostDing: /postding test | /postding test kauf | /postding test verkauf | /postding test abgelaufen | /postding test abbruch | /postding test auktion | /postding test zusammenfassung")
+    end
+end

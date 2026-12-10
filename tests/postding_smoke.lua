@@ -1,0 +1,320 @@
+-- Run from the repository root with: lua tests/postding_smoke.lua
+local frames, timers, sounds, settings
+local time, activity, combat, unread, senders, inbox, total, opened
+local methods = {}
+local function frame(parent)
+    local object = setmetatable({ scripts = {}, events = {}, visible = true, parent = parent },
+        { __index = methods })
+    frames[#frames + 1] = object
+    return object
+end
+
+function methods:CreateTexture() return frame(self) end
+function methods:CreateFontString() return frame(self) end
+function methods:SetScript(name, callback) self.scripts[name] = callback end
+function methods:RegisterEvent(name) self.events[name] = true end
+function methods:UnregisterEvent(name) self.events[name] = nil end
+function methods:Show() self.visible = true end
+function methods:Hide() self.visible = false end
+function methods:SetShown(value)
+    assert(type(value) == "boolean")
+    self.visible = value
+end
+function methods:IsVisible()
+    return self.visible and (not self.parent or self.parent:IsVisible())
+end
+function methods:SetPoint(...) self.point = { ... } end
+function methods:GetCenter() return 500, 300 end
+function methods:GetEffectiveScale() return 1 end
+function methods:GetWidth() return self.width or 1000 end
+function methods:GetHeight() return self.height or 600 end
+function methods:SetWidth(width) self.width = width end
+function methods:SetHeight(height) self.height = height end
+function methods:GetStringHeight() return 30 end
+function methods:SetTexture(texture) self.texture = texture end
+function methods:SetText(text) self.text = text end
+function methods:SetAlpha(alpha) self.alpha = alpha end
+function methods:SetScale(scale) self.scale = scale end
+for _, name in ipairs({ "SetSize", "ClearAllPoints", "SetAllPoints", "SetFrameStrata",
+    "SetFrameLevel", "EnableMouse", "SetHorizTile", "SetVertTile", "SetFont",
+    "SetShadowColor", "SetShadowOffset", "SetTextColor", "SetJustifyH", "SetSpacing",
+    "SetRotation" }) do
+    methods[name] = function() end
+end
+
+function CreateFrame(_, _, parent) return frame(parent) end
+function GetLocale() return "deDE" end
+function GetTime() return time end
+function UnitName() return "Nekrot" end
+function IsInInstance() return activity ~= "none", activity end
+function InCombatLockdown() return combat end
+function HasNewMail() return unread end
+function GetLatestThreeSenders() return senders[1], senders[2], senders[3] end
+function GetInboxNumItems() return #inbox, total end
+function GetInboxHeaderInfo(index)
+    local mail = inbox[index]
+    return nil, nil, mail.sender, mail.subject, nil, nil, nil, nil, nil, nil, nil, mail.reply
+end
+function GetInboxInvoiceInfo(index) return inbox[index].invoice end
+function PlaySoundFile(path, channel)
+    assert(channel == "Master")
+    sounds[#sounds + 1] = path:match("[^\\]+$")
+end
+function CreateSettingsListSectionHeaderInitializer(name) return name end
+
+C_Timer = {
+    After = function(delay, callback)
+        timers[#timers + 1] = { when = time + delay, callback = callback }
+    end,
+}
+AUCTION_HOUSE = "Auktionshaus"
+AUCTION_REMOVED_MAIL_SUBJECT = "Auktion abgebrochen: %1$s"
+STANDARD_TEXT_FONT = "font"
+Enum = { AuctionHouseNotification = { AuctionSold = 1, AuctionWon = 2,
+    AuctionExpired = 3, AuctionRemoved = 4 } }
+C_Item = {
+    GetItemNameByID = function(id)
+        return ({ [4304] = "Dickes Leder", [2592] = "Wollstoff" })[id]
+    end,
+    GetItemInfoInstant = function(item)
+        local id = tonumber(item) or ({ ["Dickes Leder"] = 4304, Wollstoff = 2592 })[item]
+        if id then return id, nil, nil, nil, id + 100000 end
+    end,
+}
+Settings = {
+    VarType = { Boolean = "boolean" },
+    RegisterVerticalLayoutCategory = function()
+        return { GetID = function() return 42 end }, { AddInitializer = function() end }
+    end,
+    RegisterAddOnSetting = function(_, _, key, saved, _, _, default)
+        assert(type(saved[key]) == type(default))
+        local setting = { SetValueChangedCallback = function(self, callback)
+            self.change = function(value) saved[key] = value; callback(self, value) end
+        end }
+        settings[key] = setting
+        return setting
+    end,
+    CreateCheckbox = function() end,
+    RegisterAddOnCategory = function() end,
+    OpenToCategory = function(id) opened = id end,
+}
+
+local function fire(event, ...)
+    for _, object in ipairs(frames) do
+        if object.events[event] then object.scripts.OnEvent(object, event, ...) end
+    end
+end
+
+local function advance(duration)
+    local finish = time + duration
+    while time < finish do
+        local delta = math.min(0.05, finish - time)
+        time = time + delta
+        for index = #timers, 1, -1 do
+            if timers[index].when <= time then table.remove(timers, index).callback() end
+        end
+        for _, object in ipairs(frames) do
+            if object.scripts.OnUpdate and object:IsVisible() then
+                object.scripts.OnUpdate(object, delta)
+            end
+        end
+    end
+end
+
+local function start(savedOptions, savedMailbox, oldSenders)
+    frames, timers, sounds, settings = {}, {}, {}, {}
+    time, activity, combat, opened = 0, "none", false, nil
+    unread, senders, inbox, total = oldSenders ~= nil, oldSenders or {}, {}, nil
+    PostDingSettings, PostDingMailbox = savedOptions, savedMailbox
+    UIParent, Minimap, SlashCmdList = frame(), frame(), {}
+    MinimapCluster = { IndicatorFrame = { MailFrame = frame(Minimap) } }
+    MinimapCluster.IndicatorFrame.MailFrame:Hide()
+    dofile("PostDing/PostDing.lua")
+    fire("ADDON_LOADED", "PostDing")
+    fire("PLAYER_ENTERING_WORLD")
+    advance(1.1)
+end
+
+local function textObject(fragment)
+    for _, object in ipairs(frames) do
+        if object:IsVisible() and object.text and object.text:find(fragment, 1, true) then return object end
+    end
+end
+
+local function expect(fragment)
+    assert(textObject(fragment), "Missing visible text: " .. fragment)
+end
+
+local function texture(file)
+    for _, object in ipairs(frames) do
+        if object:IsVisible() and object.texture and object.texture:sub(-#file) == file then return object end
+    end
+end
+
+local function badge(expected)
+    if expected then
+        local background = assert(texture("MailBadge.tga"))
+        local label = assert(textObject(expected))
+        assert(label.text == expected and label.parent == background.parent)
+    else
+        assert(not texture("MailBadge.tga"))
+    end
+end
+
+local function auction(kind, item, id)
+    fire("AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION", Enum.AuctionHouseNotification[kind], item, id)
+end
+
+local function mailbox(headers, count)
+    inbox, total = headers, count
+    fire("MAIL_INBOX_UPDATE")
+end
+
+start()
+SlashCmdList.POSTDING("")
+assert(opened == 42)
+fire("AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION", "Dickes Leder", 20)
+unread, senders = true, { AUCTION_HOUSE }
+fire("UPDATE_PENDING_MAIL")
+fire("UPDATE_PENDING_MAIL")
+expect("|T104304:34:34:0:0|t")
+expect("gekauft (1×)")
+assert(texture("Coins.tga") and not texture("Envelope.tga"))
+advance(3.75)
+local coins = assert(texture("Coins.tga"))
+assert(coins.parent.point[4] == 500 and coins.parent.point[5] == 300)
+advance(0.6)
+expect("Post vom Auktionshaus erhalten. (1×)")
+assert(texture("Envelope.tga"))
+advance(3.75)
+local flying = assert(texture("Envelope.tga"))
+assert(flying.parent.point[4] ~= 500)
+advance(1)
+assert(#sounds == 2 and not texture("Envelope.tga"))
+badge(nil)
+
+start()
+auction("AuctionSold", "|Hitem:4304|h[Dickes Leder]|h", 13)
+auction("AuctionSold", "Wollstoff", 14)
+auction("AuctionSold", "Dickes Leder", 15)
+auction("AuctionSold", "Dickes Leder", 15)
+expect("„Dickes Leder“ verkauft (2×)")
+expect("|T104304:34:34:0:0|t")
+advance(4.3)
+expect("„Wollstoff“ verkauft (1×)")
+expect("|T102592:34:34:0:0|t")
+advance(4.3)
+assert(#sounds == 3)
+
+start(nil, nil, { AUCTION_HOUSE })
+fire("UPDATE_PENDING_MAIL")
+assert(#sounds == 0)
+auction("AuctionRemoved", "Dickes Leder", 15)
+assert(#sounds == 0)
+fire("MAIL_SHOW")
+local old = { sender = AUCTION_HOUSE, subject = "Alter Brief" }
+local sold = { sender = AUCTION_HOUSE, subject = "Auktion erfolgreich" }
+local returned = { sender = AUCTION_HOUSE, subject = "Auktion abgebrochen: Dickes Leder" }
+local spoof = { sender = AUCTION_HOUSE, subject = returned.subject, reply = true }
+mailbox({ old }, 1)
+assert(#sounds == 0)
+mailbox({ sold, old }, 2)
+expect("Post vom Auktionshaus")
+mailbox({ old, returned, sold }, 3)
+advance(4.3)
+expect("eine Rückerstattung")
+assert(texture("Envelope.tga"))
+mailbox({ spoof, old, returned, sold }, 4)
+advance(4.3)
+expect("Post von Auktionshaus")
+advance(4.3)
+fire("MAIL_CLOSED")
+fire("PLAYER_LEAVING_WORLD")
+fire("PLAYER_ENTERING_WORLD")
+advance(2)
+fire("UPDATE_PENDING_MAIL")
+assert(#sounds == 3)
+
+start()
+badge(nil)
+fire("MAIL_SHOW")
+for _, entry in ipairs({ { 0 }, { 1, "1" }, { 98, "98" }, { 99, "99+" }, { 100, "99+" } }) do
+    fire("MAIL_CLOSED")
+    fire("MAIL_SHOW")
+    mailbox({}, entry[1])
+    badge(entry[2])
+    assert(PostDingMailbox.total == entry[1])
+end
+fire("MAIL_CLOSED")
+SlashCmdList.POSTDING("test")
+advance(1.3)
+expect("Nekrot erhalten. (3×)")
+advance(4.3)
+badge("99+")
+assert(PostDingMailbox.total == 100)
+assert(texture("MailBadge.tga").parent.scale > 1)
+advance(0.5)
+assert(texture("MailBadge.tga").parent.scale == 1)
+MinimapCluster.IndicatorFrame.MailFrame:Show()
+fire("UPDATE_PENDING_MAIL")
+assert(texture("MailBadge.tga").parent.point[2] == MinimapCluster.IndicatorFrame.MailFrame)
+
+start({ combatSummary = true, hideExpired = true }, { total = 98 })
+badge("98")
+assert(PostDingSettings.combatSummary and PostDingSettings.hideExpired)
+assert(texture("Envelope.tga"))
+fire("PLAYER_REGEN_DISABLED")
+auction("AuctionSold", "Dickes Leder", 1)
+auction("AuctionExpired", "Dickes Leder", 2)
+fire("AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION", "Wollstoff", 55)
+auction("AuctionSold", "Wollstoff", 3)
+auction("AuctionSold", "Dickes Leder", 4)
+unread, senders = true, { "Nekrot" }
+fire("UPDATE_PENDING_MAIL")
+fire("UPDATE_PENDING_MAIL")
+assert(#sounds == 0)
+fire("PLAYER_REGEN_ENABLED")
+expect("Nekrot erhalten. (1×)")
+advance(4.3)
+expect("Dickes Leder“ verkauft (1×)")
+advance(0.7)
+expect("Dickes Leder“ verkauft (2×)")
+advance(4.2)
+expect("Wollstoff“ verkauft (1×)")
+advance(4.3)
+expect("Wollstoff“ gekauft (1×)")
+advance(10)
+assert(table.concat(sounds, ",") == "Ding.ogg,Sale.ogg,Sale.ogg,Sale.ogg,Ding.ogg")
+
+start({ instanceSummary = true, partyPopup = true, partySound = true })
+activity = "party"
+fire("PLAYER_ENTERING_WORLD")
+auction("AuctionExpired", "Dickes Leder", 21)
+auction("AuctionExpired", "Dickes Leder", 22)
+auction("AuctionSold", "Dickes Leder", 23)
+assert(#sounds == 0 and not texture("Hourglass.tga"))
+settings.hideSales.change(true)
+settings.hideSales.change(false)
+activity = "none"
+fire("PLAYER_ENTERING_WORLD")
+expect("abgelaufen (1×)")
+advance(0.7)
+expect("abgelaufen (2×)")
+assert(texture("Hourglass.tga"))
+advance(9)
+assert(table.concat(sounds, ",") == "Expired.ogg,Expired.ogg")
+
+for command, expected in pairs({
+    ["test kauf"] = "gekauft (1×)",
+    ["test verkauf"] = "verkauft (1×)",
+    ["test abgelaufen"] = "abgelaufen (1×)",
+    ["test abbruch"] = "eine Rückerstattung",
+    ["test auktion"] = "gekauft (1×)",
+    ["test zusammenfassung"] = "Nekrot erhalten. (1×)",
+}) do
+    start()
+    SlashCmdList.POSTDING(command)
+    expect(expected)
+end
+
+print("PostDing: simulated mailbox, auction, badge, summary, settings and slash command checks passed")
