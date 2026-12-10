@@ -141,6 +141,7 @@ end
 
 local badge, badgeText, badgeParent, fallbackMailIcon
 local mailboxCount, badgePreview
+local inboxRevision, estimatedArrivals = 0, 0
 local hookedMailIcons = {}
 
 local function Destination()
@@ -207,6 +208,9 @@ local function UpdateBadge()
         badgeText:SetShadowOffset(0, -1)
     end
     local total = badgePreview or mailboxCount
+    if not badgePreview and estimatedArrivals > 0 then
+        total = (mailboxCount or 0) + estimatedArrivals
+    end
     if not total or total <= 0 then
         badge:SetScript("OnUpdate", nil)
         badge:SetScale(1)
@@ -339,7 +343,15 @@ local function StartPopup(entry, summary)
     Sound(entry.kind)
 end
 
+local function MergeArrivals(group, entry)
+    if entry == group or entry.inboxRevision ~= inboxRevision then return end
+    local previous = group.inboxRevision == inboxRevision and group.arrivals or 0
+    group.inboxRevision = inboxRevision
+    group.arrivals = previous + entry.arrivals
+end
+
 local function Increment(entry)
+    MergeArrivals(current, entry)
     count = count + 1
     current.icon = current.icon or entry.icon
     age, pulse = 0, 0
@@ -357,6 +369,7 @@ local function Append(queue, entry, groupAll)
     for index = #queue, groupAll and 1 or math.max(1, #queue), -1 do
         local group = queue[index]
         if Matches(group, entry) then
+            MergeArrivals(group, entry)
             group.remaining = group.remaining + entry.remaining
             group.icon = group.icon or entry.icon
             return
@@ -365,11 +378,13 @@ local function Append(queue, entry, groupAll)
     queue[#queue + 1] = entry
 end
 
-local function Deliver(kind, name, icon, key)
+local function Deliver(kind, name, icon, key, closedMailboxArrival)
     if not Enabled(kind) then return end
     local entry = {
         kind = kind, name = name and name:gsub("|", "||"), icon = icon,
         key = key or name, remaining = 1,
+        inboxRevision = closedMailboxArrival and inboxRevision or nil,
+        arrivals = closedMailboxArrival and 1 or 0,
     }
     local scope = SummaryScope()
     if scope then
@@ -441,7 +456,13 @@ driver:SetScript("OnUpdate", function(_, delta)
         return
     end
     if age >= lifetime + flightTime then
-        if IsMail(current.kind) then PulseBadge() end
+        if IsMail(current.kind) then
+            if current.inboxRevision == inboxRevision then
+                estimatedArrivals = estimatedArrivals + current.arrivals
+                UpdateBadge()
+            end
+            PulseBadge()
+        end
         ClosePopup()
         Advance()
         return
@@ -474,13 +495,13 @@ local function IsAuctionReturn(sender, subject, canReply)
         and (suffix == "" or subject:sub(-#suffix) == suffix)
 end
 
-local function AddMail(sender, invoice, subject, canReply)
+local function AddMail(sender, invoice, subject, canReply, closedMailboxArrival)
     if IsAuctionReturn(sender, subject, canReply) then
         Deliver("cancelled")
     elseif invoice == "buyer" or invoice == "seller" or (not canReply and IsAuctionHouse(sender)) then
-        Deliver("auction")
+        Deliver("auction", nil, nil, nil, closedMailboxArrival)
     else
-        Deliver("mail", sender)
+        Deliver("mail", sender, nil, nil, closedMailboxArrival)
     end
 end
 
@@ -517,7 +538,7 @@ local function NotifyPendingMail(senders, previous)
     for _, name in ipairs(senders) do
         local count = counts[name] or 0
         if count == 0 then
-            AddMail(name)
+            AddMail(name, nil, nil, nil, true)
         else
             counts[name] = count - 1
         end
@@ -574,7 +595,9 @@ local function ReadInboxCount(confirmedUpdate)
     -- A newly opened mailbox can report zero while its first fetch is pending.
     if total == 0 and not confirmedUpdate and not lastTotal and not sampledVisibleInbox then return end
 
-    if mailboxCount ~= total or badgePreview then
+    inboxRevision = inboxRevision + 1
+    if mailboxCount ~= total or badgePreview or estimatedArrivals > 0 then
+        estimatedArrivals = 0
         mailboxCount = total
         PostDingMailbox.total = total
         badgePreview = nil
@@ -616,7 +639,7 @@ local function ObservePendingMail(afterEvent)
     elseif lastSenders and hasNew then
         if not hadNew then
             if not sender and not afterEvent then return end
-            AddMail(sender)
+            AddMail(sender, nil, nil, nil, true)
         else
             NotifyPendingMail(senders, lastSenders)
         end
