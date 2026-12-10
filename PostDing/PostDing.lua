@@ -253,8 +253,7 @@ local function TextFor(entry, n)
         end
         return L("Du hast Rückerstattungen von der Auktion erhalten. (%d×)", "You received auction refunds. (%d×)"):format(n)
     elseif kind == "removed" then
-        return L("Auktion abgebrochen. Die Rücksendung kommt per Post. (%d×)",
-            "Auction canceled. Your return is sent by mail. (%d×)"):format(n)
+        return L("Rücksendung: Auktion abgebrochen", "Return: Auction canceled")
     elseif kind == "auction" then
         return L("Du hast Post vom Auktionshaus erhalten. (%d×)", "You received mail from the Auction House. (%d×)"):format(n)
     elseif kind == "purchase" then
