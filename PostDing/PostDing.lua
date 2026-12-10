@@ -252,6 +252,9 @@ local function TextFor(entry, n)
             return L("Du hast eine Rückerstattung von der Auktion erhalten. (1×)", "You received an auction refund. (1×)")
         end
         return L("Du hast Rückerstattungen von der Auktion erhalten. (%d×)", "You received auction refunds. (%d×)"):format(n)
+    elseif kind == "removed" then
+        return L("Auktion abgebrochen. Die Rücksendung kommt per Post. (%d×)",
+            "Auction canceled. Your return is sent by mail. (%d×)"):format(n)
     elseif kind == "auction" then
         return L("Du hast Post vom Auktionshaus erhalten. (%d×)", "You received mail from the Auction House. (%d×)"):format(n)
     elseif kind == "purchase" then
@@ -311,7 +314,7 @@ local function ClosePopup()
 end
 
 local sounds = {
-    mail = "Ding.ogg", auction = "Ding.ogg", cancelled = "Ding.ogg",
+    mail = "Ding.ogg", auction = "Ding.ogg", cancelled = "Ding.ogg", removed = "Ding.ogg",
     purchase = "Ding.ogg", sale = "Sale.ogg", expired = "Expired.ogg",
 }
 
@@ -333,7 +336,7 @@ local function StartPopup(entry, summary)
         originX, originY = root:GetWidth() / 2, root:GetHeight() / 2 + 115
     end
     targetX, targetY = nil, nil
-    seal:SetTexture(IsMail(entry.kind) and envelopeTexture
+    seal:SetTexture((IsMail(entry.kind) or entry.kind == "removed") and envelopeTexture
         or entry.kind == "expired" and hourglassTexture or coinsTexture)
     letter:Show()
     copy:Show()
@@ -362,7 +365,7 @@ end
 
 local function Matches(first, second)
     return first.kind == second.kind and first.key == second.key
-        and (first.key ~= nil or IsMail(first.kind))
+        and (first.key ~= nil or IsMail(first.kind) or first.kind == "removed")
 end
 
 local function Append(queue, entry, groupAll)
@@ -416,7 +419,7 @@ end
 local function ReleaseSummary(scope)
     local entries = deferred[scope]
     -- Preserve first arrival order within each section.
-    for _, kind in ipairs({ "mail", "sale", "expired", "purchase" }) do
+    for _, kind in ipairs({ "mail", "sale", "expired", "purchase", "removed" }) do
         for _, entry in ipairs(entries) do
             if (kind == "mail" and IsMail(entry.kind) or entry.kind == kind) and Enabled(entry.kind) then
                 Append(summaries, entry)
@@ -570,7 +573,7 @@ for _, event in ipairs({
     "MAIL_SHOW", "MAIL_CLOSED", "MAIL_INBOX_UPDATE",
     "PLAYER_INTERACTION_MANAGER_FRAME_SHOW", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE",
     "AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION", "AUCTION_HOUSE_SHOW_NOTIFICATION",
-    "AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION",
+    "AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION", "AUCTION_CANCELED",
 }) do
     watcher:RegisterEvent(event)
 end
@@ -680,6 +683,8 @@ watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
     elseif event == "PLAYER_REGEN_ENABLED" then
         inCombat = false
         UpdateVisibility()
+    elseif event == "AUCTION_CANCELED" then
+        if not SeenAuction(event, notification) then Deliver("removed") end
     elseif event == "AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION" then
         -- The second argument is stack size, not the number of purchases.
         AddAuction("purchase", notification)
@@ -726,6 +731,9 @@ watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
         ObservePendingMail()
         -- Some clients update the sender list after dispatching the event.
         C_Timer.After(0.25, function() ObservePendingMail(true) end)
+        C_Timer.After(1, function()
+            if not inboxOpen and not IsMailFrameVisible() then ObservePendingMail(true) end
+        end)
         UpdateBadge()
         C_Timer.After(0, UpdateBadge)
     end
