@@ -140,7 +140,7 @@ local function MailIcon()
 end
 
 local badge, badgeText, badgeParent, fallbackMailIcon
-local mailboxCount
+local mailboxCount, badgePreview
 local hookedMailIcons = {}
 
 local function Destination()
@@ -180,7 +180,7 @@ local function UpdateBadge()
         icon:HookScript("OnHide", UpdateAfterLayout)
     end
     if not badge then
-        fallbackMailIcon = CreateFrame("Frame", nil, Minimap)
+        fallbackMailIcon = CreateFrame("Frame", nil, root)
         fallbackMailIcon:SetFrameStrata("DIALOG")
         fallbackMailIcon:SetSize(26, 26)
         fallbackMailIcon:SetPoint("TOPRIGHT", Minimap, "TOPRIGHT", -5, -12)
@@ -190,10 +190,10 @@ local function UpdateBadge()
         envelope:SetTexture(envelopeTexture)
         fallbackMailIcon:Hide()
 
-        badge = CreateFrame("Frame", nil, Minimap)
-        badge:SetFrameStrata("DIALOG")
+        badge = CreateFrame("Frame", nil, root)
+        badge:SetFrameStrata("TOOLTIP")
         badge:SetFrameLevel(50)
-        badge:SetSize(22, 22)
+        badge:SetSize(24, 24)
         badge:EnableMouse(false)
 
         local background = badge:CreateTexture(nil, "BACKGROUND")
@@ -206,7 +206,8 @@ local function UpdateBadge()
         badgeText:SetShadowColor(0, 0, 0, 0.8)
         badgeText:SetShadowOffset(0, -1)
     end
-    if not mailboxCount or mailboxCount <= 0 then
+    local total = badgePreview or mailboxCount
+    if not total or total <= 0 then
         badge:SetScript("OnUpdate", nil)
         badge:SetScale(1)
         badge:Hide()
@@ -215,14 +216,15 @@ local function UpdateBadge()
     end
     local nativeVisible = icon and icon:IsVisible()
     fallbackMailIcon:SetShown(not nativeVisible)
-    local anchor = nativeVisible and icon or fallbackMailIcon
+    local nativeTexture = icon and icon.MailIcon
+    local anchor = nativeVisible and (nativeTexture or icon) or fallbackMailIcon
     if anchor ~= badgeParent then
         badgeParent = anchor
         badge:ClearAllPoints()
-        badge:SetPoint("CENTER", anchor, "BOTTOMRIGHT", -1, 1)
+        badge:SetPoint("CENTER", anchor, "BOTTOMRIGHT", -2, -3)
     end
-    local label = mailboxCount >= 99 and "99+" or tostring(mailboxCount)
-    badgeText:SetFont(STANDARD_TEXT_FONT, #label > 2 and 9 or 12, "OUTLINE")
+    local label = total >= 99 and "99+" or tostring(total)
+    badgeText:SetFont(STANDARD_TEXT_FONT, #label > 2 and 10 or 13, "OUTLINE")
     badgeText:SetText(label)
     badge:Show()
 end
@@ -545,6 +547,7 @@ for _, event in ipairs({
     "ADDON_LOADED", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED",
     "PLAYER_ENTERING_WORLD", "UPDATE_PENDING_MAIL",
     "MAIL_SHOW", "MAIL_CLOSED", "MAIL_INBOX_UPDATE",
+    "PLAYER_INTERACTION_MANAGER_FRAME_SHOW", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE",
     "AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION", "AUCTION_HOUSE_SHOW_NOTIFICATION",
     "AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION",
 }) do
@@ -615,13 +618,17 @@ watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
         activity = instanceType
         inCombat = InCombatLockdown()
         UpdateVisibility()
-    elseif event == "MAIL_SHOW" then
-        inboxOpen, lastTotal, lastHeaders = true, nil, {}
-    elseif event == "MAIL_CLOSED" then
+    elseif event == "MAIL_SHOW" or (event == "PLAYER_INTERACTION_MANAGER_FRAME_SHOW"
+        and notification == Enum.PlayerInteractionType.MailInfo) then
+        if not inboxOpen then
+            inboxOpen, lastTotal, lastHeaders = true, nil, {}
+        end
+    elseif event == "MAIL_CLOSED" or (event == "PLAYER_INTERACTION_MANAGER_FRAME_HIDE"
+        and notification == Enum.PlayerInteractionType.MailInfo) then
         inboxOpen, lastTotal, lastHeaders = false, nil, {}
         UpdateBadge()
         C_Timer.After(0, UpdateBadge)
-    elseif event == "MAIL_INBOX_UPDATE" and inboxOpen then
+    elseif event == "MAIL_INBOX_UPDATE" and (inboxOpen or (MailFrame and MailFrame:IsVisible())) then
         local loaded, total = GetInboxNumItems()
         if type(total) == "number" and total >= 0 and total < math.huge and total % 1 == 0 then
             local headers, counts = InboxHeaders(loaded or 0)
@@ -640,6 +647,7 @@ watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
             end
             counts.complete = #headers == total
             lastTotal, lastHeaders = total, counts
+            badgePreview = nil
             mailboxCount = total
             PostDingMailbox.total = total
             UpdateBadge()
@@ -677,6 +685,13 @@ SlashCmdList.POSTDING = function(command)
         AddMail(UnitName("player"))
         C_Timer.After(0.6, function() AddMail(UnitName("player")) end)
         C_Timer.After(1.2, function() AddMail(UnitName("player")) end)
+    elseif command == "test zaehler" then
+        badgePreview = 3
+        UpdateBadge()
+        C_Timer.After(5, function()
+            badgePreview = nil
+            UpdateBadge()
+        end)
     elseif command == "test kauf" then
         AddAuction("purchase", ExampleItem())
     elseif command == "test verkauf" then
@@ -702,6 +717,6 @@ SlashCmdList.POSTDING = function(command)
         AddMail(AUCTION_HOUSE or L("Auktionshaus", "Auction House"))
         Deliver("cancelled")
     else
-        print("PostDing: /postding test | /postding test kauf | /postding test verkauf | /postding test abgelaufen | /postding test abbruch | /postding test auktion | /postding test zusammenfassung")
+        print("PostDing: /postding test | /postding test zaehler | /postding test kauf | /postding test verkauf | /postding test abgelaufen | /postding test abbruch | /postding test auktion | /postding test zusammenfassung")
     end
 end

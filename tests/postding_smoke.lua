@@ -82,7 +82,7 @@ C_Timer = {
 AUCTION_HOUSE = "Auktionshaus"
 AUCTION_REMOVED_MAIL_SUBJECT = "Auktion abgebrochen: %1$s"
 STANDARD_TEXT_FONT = "font"
-Enum = { AuctionHouseNotification = { AuctionSold = 1, AuctionWon = 2,
+Enum = { PlayerInteractionType = { MailInfo = 17 }, AuctionHouseNotification = { AuctionSold = 1, AuctionWon = 2,
     AuctionExpired = 3, AuctionRemoved = 4 } }
 C_Item = {
     GetItemNameByID = function(id)
@@ -273,9 +273,13 @@ assert(PostDingMailbox.total == 100)
 assert(texture("MailBadge.tga").parent.scale > 1)
 advance(0.5)
 assert(texture("MailBadge.tga").parent.scale == 1)
-MinimapCluster.IndicatorFrame.MailFrame:Show()
+local nativeFrame = MinimapCluster.IndicatorFrame.MailFrame
+nativeFrame.MailIcon = nativeFrame:CreateTexture()
+nativeFrame:Show()
 fire("UPDATE_PENDING_MAIL")
-assert(texture("MailBadge.tga").parent.point[2] == MinimapCluster.IndicatorFrame.MailFrame)
+local counter = texture("MailBadge.tga").parent
+assert(counter.parent == UIParent and counter.point[2] == nativeFrame.MailIcon)
+assert(counter.point[3] == "BOTTOMRIGHT" and counter.point[5] < 0)
 
 -- A native mail indicator can hide without a pending-mail event.
 MinimapCluster.IndicatorFrame.MailFrame:Hide()
@@ -318,6 +322,22 @@ expect("Nekrot erhalten. (1×)")
 badge("1")
 fire("MAIL_CLOSED")
 MailFrame = nil
+
+-- Forever can open the mailbox via the interaction-manager event.
+start()
+SlashCmdList.POSTDING("test zaehler")
+badge("3")
+assert(PostDingMailbox.total == nil)
+advance(5.1)
+badge(nil)
+fire("PLAYER_INTERACTION_MANAGER_FRAME_SHOW", Enum.PlayerInteractionType.MailInfo)
+mailbox({}, 7)
+badge("7")
+fire("PLAYER_INTERACTION_MANAGER_FRAME_HIDE", Enum.PlayerInteractionType.MailInfo)
+mailbox({}, 0)
+badge("7")
+start(nil, PostDingMailbox)
+badge("7")
 
 start({ combatSummary = true, hideExpired = true }, { total = 98 })
 badge("98")
