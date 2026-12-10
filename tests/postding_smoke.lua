@@ -449,6 +449,17 @@ badge(nil)
 assert(PostDingMailbox.total == 0)
 MailFrame = nil
 
+-- Additional senders can become visible without another client event.
+start(nil, nil, { AUCTION_HOUSE })
+fire("UPDATE_PENDING_MAIL")
+advance(1.2)
+assert(#sounds == 0)
+senders = { "Nekrot", AUCTION_HOUSE }
+advance(0.3)
+expect("Du hast Post von Nekrot erhalten. (1×)")
+advance(4.5)
+assert(#sounds == 1)
+
 -- Sender details can arrive just after the pending-mail event.
 start()
 unread = true

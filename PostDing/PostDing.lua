@@ -607,8 +607,9 @@ end
 local inboxOpen, lastTotal, lastLoaded = false, nil, nil
 local lastHeaders = {}
 local sampledVisibleInbox = false
-local hadNew, lastSenders
+local hadNew, lastSenders, awaitingSender
 local recentAuctions = {}
+local pendingMailRetry
 
 local function IsValidMailCount(value)
     return type(value) == "number" and value >= 0 and value < math.huge and value % 1 == 0
@@ -661,7 +662,9 @@ end
 
 local function ObservePendingMail(afterEvent)
     local hasNew, sender, senders = MailSignal()
+    if not hasNew then awaitingSender = false end
     if inboxOpen or IsMailFrameVisible() then
+        awaitingSender = false
         if hasNew and IsMailFrameVisible() and MailFrame.RefreshInbox then
             MailFrame:RefreshInbox()
         end
@@ -669,6 +672,10 @@ local function ObservePendingMail(afterEvent)
         if not hadNew then
             if not sender and not afterEvent then return end
             AddMail(sender, nil, nil, nil, true)
+            awaitingSender = not sender
+        elseif awaitingSender and sender then
+            awaitingSender = false
+            NotifyPendingMail(senders, { sender })
         else
             NotifyPendingMail(senders, lastSenders)
         end
@@ -792,11 +799,13 @@ watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
         ObserveInbox(true)
     elseif event == "UPDATE_PENDING_MAIL" then
         ObservePendingMail()
-        -- Some clients update the sender list after dispatching the event.
-        C_Timer.After(0.25, function() ObservePendingMail(true) end)
-        C_Timer.After(1, function()
-            if not inboxOpen and not IsMailFrameVisible() then ObservePendingMail(true) end
-        end)
+        if not pendingMailRetry then
+            pendingMailRetry = true
+            C_Timer.After(0.25, function()
+                pendingMailRetry = false
+                ObservePendingMail(true)
+            end)
+        end
         UpdateBadge()
         C_Timer.After(0, UpdateBadge)
     end
@@ -811,6 +820,13 @@ C_Timer.NewTicker(0.1, function()
     elseif sampledVisibleInbox and not inboxOpen then
         sampledVisibleInbox = false
         lastTotal, lastLoaded, lastHeaders = nil, nil, {}
+    end
+end)
+
+-- The client can expose new sender data without dispatching another event.
+C_Timer.NewTicker(0.25, function()
+    if lastSenders and not inboxOpen and not IsMailFrameVisible() then
+        ObservePendingMail(false)
     end
 end)
 
