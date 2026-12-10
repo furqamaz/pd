@@ -79,6 +79,13 @@ C_Timer = {
         timers[#timers + 1] = { when = time + delay, callback = callback }
     end,
 }
+function C_Timer.NewTicker(delay, callback)
+    local function tick()
+        callback()
+        C_Timer.After(delay, tick)
+    end
+    C_Timer.After(delay, tick)
+end
 AUCTION_HOUSE = "Auktionshaus"
 AUCTION_REMOVED_MAIL_SUBJECT = "Auktion abgebrochen: %1$s"
 STANDARD_TEXT_FONT = "font"
@@ -338,6 +345,34 @@ mailbox({}, 0)
 badge("7")
 start(nil, PostDingMailbox)
 badge("7")
+
+-- Read delayed inbox data even when no second event arrives.
+start()
+MailFrame = frame()
+fire("MAIL_SHOW")
+mailbox({}, 0)
+badge(nil)
+total = 5
+advance(0.3)
+badge("5")
+assert(PostDingMailbox.total == 5)
+MailFrame:Hide()
+fire("MAIL_CLOSED")
+total = 0
+advance(0.3)
+badge("5")
+MailFrame:Show()
+fire("MAIL_SHOW")
+advance(0.3)
+badge("5")
+total = 4
+advance(0.3)
+badge("4")
+total = 0
+advance(0.3)
+badge(nil)
+assert(PostDingMailbox.total == 0)
+MailFrame = nil
 
 start({ combatSummary = true, hideExpired = true }, { total = 98 })
 badge("98")

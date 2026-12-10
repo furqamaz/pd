@@ -221,7 +221,7 @@ local function UpdateBadge()
     if anchor ~= badgeParent then
         badgeParent = anchor
         badge:ClearAllPoints()
-        badge:SetPoint("CENTER", anchor, "BOTTOMRIGHT", -2, -3)
+        badge:SetPoint("CENTER", anchor, "BOTTOMRIGHT", -3, -1)
     end
     local label = total >= 99 and "99+" or tostring(total)
     badgeText:SetFont(STANDARD_TEXT_FONT, #label > 2 and 10 or 13, "OUTLINE")
@@ -556,8 +556,32 @@ end
 
 local inboxOpen, lastTotal = false, nil
 local lastHeaders = {}
+local sampledVisibleInbox = false
 local hadNew, lastSenders
 local recentAuctions = {}
+
+local function IsValidMailCount(value)
+    return type(value) == "number" and value >= 0 and value < math.huge and value % 1 == 0
+end
+
+local function IsMailFrameVisible()
+    return MailFrame and MailFrame:IsVisible()
+end
+
+local function ReadInboxCount(confirmedUpdate)
+    local loaded, total = GetInboxNumItems()
+    if not IsValidMailCount(total) or (IsValidMailCount(loaded) and total < loaded) then return end
+    -- A newly opened mailbox can report zero while its first fetch is pending.
+    if total == 0 and not confirmedUpdate and not lastTotal and not sampledVisibleInbox then return end
+
+    if mailboxCount ~= total or badgePreview then
+        mailboxCount = total
+        PostDingMailbox.total = total
+        badgePreview = nil
+        UpdateBadge()
+    end
+    return loaded, total
+end
 
 local function SeenAuction(notification, auctionID)
     if not auctionID or auctionID == 0 then return false end
@@ -574,7 +598,7 @@ watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
         options = PostDingSettings
         PostDingMailbox = type(PostDingMailbox) == "table" and PostDingMailbox or {}
         local saved = PostDingMailbox.total
-        if type(saved) == "number" and saved >= 0 and saved < math.huge and saved % 1 == 0 then
+        if IsValidMailCount(saved) then
             mailboxCount = saved
         end
         watcher:UnregisterEvent("ADDON_LOADED")
@@ -626,11 +650,12 @@ watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
     elseif event == "MAIL_CLOSED" or (event == "PLAYER_INTERACTION_MANAGER_FRAME_HIDE"
         and notification == Enum.PlayerInteractionType.MailInfo) then
         inboxOpen, lastTotal, lastHeaders = false, nil, {}
+        sampledVisibleInbox = false
         UpdateBadge()
         C_Timer.After(0, UpdateBadge)
-    elseif event == "MAIL_INBOX_UPDATE" and (inboxOpen or (MailFrame and MailFrame:IsVisible())) then
-        local loaded, total = GetInboxNumItems()
-        if type(total) == "number" and total >= 0 and total < math.huge and total % 1 == 0 then
+    elseif event == "MAIL_INBOX_UPDATE" and (inboxOpen or IsMailFrameVisible()) then
+        local loaded, total = ReadInboxCount(true)
+        if total then
             local headers, counts = InboxHeaders(loaded or 0)
             if lastTotal and total > lastTotal then
                 local remaining = total - lastTotal
@@ -647,10 +672,6 @@ watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
             end
             counts.complete = #headers == total
             lastTotal, lastHeaders = total, counts
-            badgePreview = nil
-            mailboxCount = total
-            PostDingMailbox.total = total
-            UpdateBadge()
         end
     elseif event == "UPDATE_PENDING_MAIL" then
         local hasNew, sender, senders = MailSignal()
@@ -668,6 +689,17 @@ watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
         hadNew, lastSenders = hasNew, senders
         UpdateBadge()
         C_Timer.After(0, UpdateBadge)
+    end
+end)
+
+-- Some inbox changes become visible after the event's synchronous handlers run.
+-- Sample only while the mailbox window is visible, without requesting server mail.
+C_Timer.NewTicker(0.25, function()
+    if IsMailFrameVisible() then
+        local _, total = ReadInboxCount(false)
+        if total then sampledVisibleInbox = true end
+    else
+        sampledVisibleInbox = false
     end
 end)
 
