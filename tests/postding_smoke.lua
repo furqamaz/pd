@@ -66,9 +66,9 @@ function GetLatestThreeSenders() return senders[1], senders[2], senders[3] end
 function GetInboxNumItems() return #inbox, total end
 function GetInboxHeaderInfo(index)
     local mail = inbox[index]
-    return nil, nil, mail.sender, mail.subject, nil, nil, nil, nil, mail.wasRead, nil, nil, mail.reply
+    return nil, nil, mail.sender, mail.subject, nil, nil, nil, nil, nil, nil, nil, mail.reply
 end
-function GetInboxInvoiceInfo(index) return inbox[index].invoice, inbox[index].itemName end
+function GetInboxInvoiceInfo(index) return inbox[index].invoice end
 function PlaySoundFile(path, channel)
     assert(channel == "Master")
     sounds[#sounds + 1] = path:match("[^\\]+$")
@@ -156,7 +156,7 @@ function hooksecurefunc(object, method, callback)
     end
 end
 
-local function start(savedOptions, savedMailbox, oldSenders, initialLogin)
+local function start(savedOptions, savedMailbox, oldSenders)
     frames, timers, sounds, settings = {}, {}, {}, {}
     time, activity, combat, opened = 0, "none", false, nil
     unread, senders, inbox, total = oldSenders ~= nil, oldSenders or {}, {}, nil
@@ -170,7 +170,7 @@ local function start(savedOptions, savedMailbox, oldSenders, initialLogin)
     }
     dofile("PostDing/PostDing.lua")
     fire("ADDON_LOADED", "PostDing")
-    fire("PLAYER_ENTERING_WORLD", initialLogin)
+    fire("PLAYER_ENTERING_WORLD")
     advance(1.1)
 end
 
@@ -548,8 +548,17 @@ auction("AuctionSold", "Dickes Leder", 23)
 assert(#sounds == 0 and not texture("Hourglass.tga"))
 settings.hideSales.change(true)
 settings.hideSales.change(false)
+fire("LOADING_SCREEN_ENABLED")
+fire("PLAYER_LEAVING_WORLD")
 activity = "none"
 fire("PLAYER_ENTERING_WORLD")
+fire("PLAYER_STARTED_MOVING")
+advance(0.5)
+assert(#sounds == 0 and not textObject("Zusammenfassung"))
+fire("LOADING_SCREEN_DISABLED")
+advance(0.5)
+assert(#sounds == 0 and not textObject("Zusammenfassung"))
+fire("PLAYER_STARTED_MOVING")
 expect("abgelaufen (1×)")
 advance(0.7)
 expect("abgelaufen (2×)")
@@ -557,50 +566,21 @@ assert(texture("Hourglass.tga"))
 advance(9)
 assert(table.concat(sounds, ",") == "Expired.ogg,Expired.ogg")
 
--- Unplayed notifications survive logout and replay as a grouped summary.
-start({ combatSummary = true }, { total = 5 })
-fire("PLAYER_REGEN_DISABLED")
-for index = 1, 3 do auction("AuctionSold", "Dickes Leder", 100 + index) end
-unread, senders = true, { "Nekrot", "Andere", "Nekrot" }
-fire("UPDATE_PENDING_MAIL")
-assert(#sounds == 0)
-fire("PLAYER_LOGOUT")
-local savedSummary = PostDingMailbox
-start(nil, savedSummary, { "Nekrot" }, true)
+-- A prior version's login summary is discarded, while its count is retained.
+start(nil, { total = 5, pendingSummary = { { kind = "mail", remaining = 3 } } }, { "Nekrot" })
 badge("5")
-expect("Zusammenfassung")
-expect("Nekrot erhalten. (1×)")
-advance(4.3)
-expect("Dickes Leder“ verkauft")
-advance(1.5)
-expect("Dickes Leder“ verkauft (3×)")
+assert(#sounds == 0 and not textObject("Zusammenfassung"))
 assert(PostDingMailbox.pendingSummary == nil)
 
--- Unread offline mail is grouped by sender, and seller invoices by item.
-start(nil, { total = 0 }, nil, true)
-fire("MAIL_SHOW")
-local offlineMail = {}
-for index = 1, 5 do
-    offlineMail[#offlineMail + 1] = { sender = "Nekrot", subject = "Brief " .. index, wasRead = false }
-end
-for index = 1, 3 do
-    offlineMail[#offlineMail + 1] = { sender = "Andere", subject = "Brief " .. index, wasRead = false }
-    offlineMail[#offlineMail + 1] = { sender = AUCTION_HOUSE, subject = "Verkauf " .. index,
-        invoice = "seller", itemName = "Wollstoff", wasRead = false }
-end
-mailbox(offlineMail, 11)
-badge("11")
-expect("Zusammenfassung")
-advance(2.8)
-expect("Nekrot erhalten. (5×)")
-advance(4.2)
-advance(1.4)
-expect("Andere erhalten. (3×)")
+-- Sender updates remain active while idle, including a known sender moving to first.
+start(nil, { total = 1 }, { "Nekrot", "Andere" })
+advance(30)
+senders = { "Andere", "Nekrot" }
+advance(0.3)
+expect("Andere erhalten. (1×)")
 advance(4.3)
-advance(1.4)
-expect("Wollstoff“ verkauft (3×)")
-advance(5)
-assert(#sounds == 11)
+badge("2")
+assert(#sounds == 1)
 
 for command, expected in pairs({
     ["test kauf"] = "Du hast Post von der Auktion erhalten.",
