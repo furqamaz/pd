@@ -156,12 +156,12 @@ local function Destination()
 end
 
 local badgePulseTime
-local badgePulseDuration = 0.42
+local badgePulseDuration = 0.34
 
 local function AnimateBadge(self, delta)
     badgePulseTime = badgePulseTime + delta
     local progress = math.min(1, badgePulseTime / badgePulseDuration)
-    self:SetScale(1 + 0.34 * math.sin(math.pi * progress))
+    self:SetScale(1 + 0.18 * math.sin(math.pi * progress))
     if progress == 1 then
         self:SetScript("OnUpdate", nil)
         self:SetScale(1)
@@ -221,7 +221,7 @@ local function UpdateBadge()
     if anchor ~= badgeParent then
         badgeParent = anchor
         badge:ClearAllPoints()
-        badge:SetPoint("CENTER", anchor, "BOTTOMRIGHT", -3, -1)
+        badge:SetPoint("CENTER", anchor, "BOTTOMRIGHT", -5, 1)
     end
     local label = total >= 99 and "99+" or tostring(total)
     badgeText:SetFont(STANDARD_TEXT_FONT, #label > 2 and 10 or 13, "OUTLINE")
@@ -230,7 +230,7 @@ local function UpdateBadge()
 end
 
 local function PulseBadge()
-    if badge and mailboxCount and mailboxCount > 0 then
+    if badge and badge:IsVisible() then
         badgePulseTime = 0
         badge:SetScale(1)
         badge:SetScript("OnUpdate", AnimateBadge)
@@ -687,6 +687,9 @@ watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
         and notification == Enum.PlayerInteractionType.MailInfo) then
         if not inboxOpen then
             inboxOpen, lastTotal, lastLoaded, lastHeaders = true, nil, nil, {}
+            C_Timer.After(0, function()
+                if inboxOpen and IsMailFrameVisible() then ObserveInbox(false) end
+            end)
         end
     elseif event == "MAIL_CLOSED" or (event == "PLAYER_INTERACTION_MANAGER_FRAME_HIDE"
         and notification == Enum.PlayerInteractionType.MailInfo) then
@@ -707,7 +710,7 @@ end)
 
 -- Some inbox changes become visible after the event's synchronous handlers run.
 -- Sample only while the mailbox window is visible, without requesting server mail.
-C_Timer.NewTicker(0.25, function()
+C_Timer.NewTicker(0.1, function()
     if IsMailFrameVisible() then
         ObserveInbox(false)
         if lastTotal then sampledVisibleInbox = true end
