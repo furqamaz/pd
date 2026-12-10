@@ -554,7 +554,7 @@ for _, event in ipairs({
     watcher:RegisterEvent(event)
 end
 
-local inboxOpen, lastTotal = false, nil
+local inboxOpen, lastTotal, lastLoaded = false, nil, nil
 local lastHeaders = {}
 local sampledVisibleInbox = false
 local hadNew, lastSenders
@@ -581,6 +581,47 @@ local function ReadInboxCount(confirmedUpdate)
         UpdateBadge()
     end
     return loaded, total
+end
+
+local function ObserveInbox(confirmedUpdate)
+    local loaded, total = ReadInboxCount(confirmedUpdate)
+    if not total then return end
+    loaded = IsValidMailCount(loaded) and loaded or 0
+    if not confirmedUpdate and total == lastTotal and loaded == lastLoaded then return end
+
+    local headers, counts = InboxHeaders(loaded)
+    if lastTotal and total > lastTotal then
+        local remaining = total - lastTotal
+        for _, header in ipairs(lastHeaders.complete and headers or {}) do
+            local old = lastHeaders[header.key] or 0
+            if old > 0 then
+                lastHeaders[header.key] = old - 1
+            elseif remaining > 0 then
+                AddMail(header.sender, header.invoice, header.subject, header.canReply)
+                remaining = remaining - 1
+            end
+        end
+        for _ = 1, remaining do AddMail() end
+    end
+    counts.complete = #headers == total
+    lastTotal, lastLoaded, lastHeaders = total, loaded, counts
+end
+
+local function ObservePendingMail(afterEvent)
+    local hasNew, sender, senders = MailSignal()
+    if inboxOpen or IsMailFrameVisible() then
+        if hasNew and IsMailFrameVisible() and MailFrame.RefreshInbox then
+            MailFrame:RefreshInbox()
+        end
+    elseif lastSenders and hasNew then
+        if not hadNew then
+            if not sender and not afterEvent then return end
+            AddMail(sender)
+        else
+            NotifyPendingMail(senders, lastSenders)
+        end
+    end
+    hadNew, lastSenders = hasNew, senders
 end
 
 local function SeenAuction(notification, auctionID)
@@ -645,48 +686,20 @@ watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
     elseif event == "MAIL_SHOW" or (event == "PLAYER_INTERACTION_MANAGER_FRAME_SHOW"
         and notification == Enum.PlayerInteractionType.MailInfo) then
         if not inboxOpen then
-            inboxOpen, lastTotal, lastHeaders = true, nil, {}
+            inboxOpen, lastTotal, lastLoaded, lastHeaders = true, nil, nil, {}
         end
     elseif event == "MAIL_CLOSED" or (event == "PLAYER_INTERACTION_MANAGER_FRAME_HIDE"
         and notification == Enum.PlayerInteractionType.MailInfo) then
-        inboxOpen, lastTotal, lastHeaders = false, nil, {}
+        inboxOpen, lastTotal, lastLoaded, lastHeaders = false, nil, nil, {}
         sampledVisibleInbox = false
         UpdateBadge()
         C_Timer.After(0, UpdateBadge)
     elseif event == "MAIL_INBOX_UPDATE" and (inboxOpen or IsMailFrameVisible()) then
-        local loaded, total = ReadInboxCount(true)
-        if total then
-            local headers, counts = InboxHeaders(loaded or 0)
-            if lastTotal and total > lastTotal then
-                local remaining = total - lastTotal
-                for _, header in ipairs(lastHeaders.complete and headers or {}) do
-                    local old = lastHeaders[header.key] or 0
-                    if old > 0 then
-                        lastHeaders[header.key] = old - 1
-                    elseif remaining > 0 then
-                        AddMail(header.sender, header.invoice, header.subject, header.canReply)
-                        remaining = remaining - 1
-                    end
-                end
-                for _ = 1, remaining do AddMail() end
-            end
-            counts.complete = #headers == total
-            lastTotal, lastHeaders = total, counts
-        end
+        ObserveInbox(true)
     elseif event == "UPDATE_PENDING_MAIL" then
-        local hasNew, sender, senders = MailSignal()
-        if inboxOpen then
-            if hasNew and MailFrame and MailFrame:IsVisible() and MailFrame.RefreshInbox then
-                MailFrame:RefreshInbox()
-            end
-        elseif lastSenders and hasNew then
-            if not hadNew then
-                AddMail(sender)
-            else
-                NotifyPendingMail(senders, lastSenders)
-            end
-        end
-        hadNew, lastSenders = hasNew, senders
+        ObservePendingMail()
+        -- Some clients update the sender list after dispatching the event.
+        C_Timer.After(0.25, function() ObservePendingMail(true) end)
         UpdateBadge()
         C_Timer.After(0, UpdateBadge)
     end
@@ -696,10 +709,11 @@ end)
 -- Sample only while the mailbox window is visible, without requesting server mail.
 C_Timer.NewTicker(0.25, function()
     if IsMailFrameVisible() then
-        local _, total = ReadInboxCount(false)
-        if total then sampledVisibleInbox = true end
-    else
+        ObserveInbox(false)
+        if lastTotal then sampledVisibleInbox = true end
+    elseif sampledVisibleInbox and not inboxOpen then
         sampledVisibleInbox = false
+        lastTotal, lastLoaded, lastHeaders = nil, nil, {}
     end
 end)
 

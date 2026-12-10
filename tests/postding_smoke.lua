@@ -374,6 +374,35 @@ badge(nil)
 assert(PostDingMailbox.total == 0)
 MailFrame = nil
 
+-- Sender details can arrive just after the pending-mail event.
+start()
+unread = true
+fire("UPDATE_PENDING_MAIL")
+assert(#sounds == 0)
+senders = { "Nekrot" }
+advance(0.3)
+expect("Du hast Post von Nekrot erhalten. (1×)")
+advance(3.75)
+assert(texture("Envelope.tga").parent.point[4] ~= 500)
+advance(1)
+assert(#sounds == 1)
+
+-- A delayed inbox count now drives both the badge and the real popup.
+start()
+MailFrame = frame()
+fire("MAIL_SHOW")
+mailbox({}, 0)
+inbox = { { sender = AUCTION_HOUSE, subject = "Auktion erfolgreich" } }
+total = 1
+advance(0.3)
+expect("Post vom Auktionshaus erhalten. (1×)")
+badge("1")
+fire("MAIL_INBOX_UPDATE")
+advance(4.5)
+assert(#sounds == 1)
+fire("MAIL_CLOSED")
+MailFrame = nil
+
 start({ combatSummary = true, hideExpired = true }, { total = 98 })
 badge("98")
 assert(PostDingSettings.combatSummary and PostDingSettings.hideExpired)
