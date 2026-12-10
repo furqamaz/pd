@@ -146,6 +146,7 @@ end
 local badge, badgeText, badgeParent, fallbackBadgeAnchor
 local mailboxCount, badgePreview
 local inboxRevision, estimatedArrivals = 0, 0
+local pendingPurchaseMail, purchaseMailDeadline = 0, 0
 local hookedMailIcons = {}
 
 local function Destination()
@@ -254,7 +255,8 @@ local function TextFor(entry, n)
     elseif kind == "removed" then
         return L("Rücksendung: Auktion abgebrochen", "Return: Auction canceled")
     elseif kind == "auction" or kind == "purchase" then
-        return L("Du hast Post von der Auktion erhalten.", "You received auction mail.")
+        local text = L("Du hast Post von der Auktion erhalten.", "You received auction mail.")
+        return n > 1 and ("%s (%d×)"):format(text, n) or text
     elseif kind == "sale" then
         if name then return L("„%s“ verkauft (%d×)", "“%s” sold (%d×)"):format(name, n) end
         return L("Auktionshaus · Verkauft (%d×)", "Auction House · Sold (%d×)"):format(n)
@@ -507,7 +509,12 @@ local function AddMail(sender, invoice, subject, canReply, closedMailboxArrival)
     if IsAuctionReturn(sender, subject, canReply) then
         Deliver("cancelled")
     elseif invoice == "buyer" or invoice == "seller" or (not canReply and IsAuctionHouse(sender)) then
-        Deliver("auction", nil, nil, nil, closedMailboxArrival)
+        -- A nearby closed-inbox signal can be the delivery already announced at purchase.
+        if closedMailboxArrival and pendingPurchaseMail > 0 and GetTime() <= purchaseMailDeadline then
+            pendingPurchaseMail = pendingPurchaseMail - 1
+        else
+            Deliver("auction", nil, nil, nil, closedMailboxArrival)
+        end
     else
         Deliver("mail", sender, nil, nil, closedMailboxArrival)
     end
@@ -624,6 +631,7 @@ local function ReadInboxCount(confirmedUpdate)
     if total == 0 and not confirmedUpdate and not lastTotal and not sampledVisibleInbox then return end
 
     inboxRevision = inboxRevision + 1
+    pendingPurchaseMail = 0
     if mailboxCount ~= total or badgePreview or estimatedArrivals > 0 then
         estimatedArrivals = 0
         mailboxCount = total
@@ -681,6 +689,17 @@ local function ObservePendingMail(afterEvent)
     hadNew, lastSenders = hasNew, senders
 end
 
+local function AnnouncePurchase()
+    local closedMailbox = not inboxOpen and not IsMailFrameVisible()
+    if closedMailbox then
+        local now = GetTime()
+        if now > purchaseMailDeadline then pendingPurchaseMail = 0 end
+        pendingPurchaseMail = pendingPurchaseMail + 1
+        purchaseMailDeadline = now + 10
+    end
+    Deliver("purchase", nil, nil, nil, closedMailbox)
+end
+
 local function SeenAuction(notification, auctionID)
     if not auctionID or auctionID == 0 then return false end
     local key = notification .. ":" .. auctionID
@@ -731,7 +750,7 @@ watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
             if GetTime() <= deadline then Deliver("removed") end
         end
     elseif event == "AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION" then
-        Deliver("purchase")
+        AnnouncePurchase()
     elseif event == "AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION"
         or event == "AUCTION_HOUSE_SHOW_NOTIFICATION" then
         local types = Enum.AuctionHouseNotification
@@ -746,7 +765,7 @@ watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
         if kind and auctionID then pendingCancellation[auctionID] = nil end
         if kind and not SeenAuction(notification, auctionID) then
             if kind == "purchase" then
-                Deliver(kind)
+                AnnouncePurchase()
             else
                 AddAuction(kind, item, ownedItems[auctionID] or previousOwnedItems[auctionID])
             end
