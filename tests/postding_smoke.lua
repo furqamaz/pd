@@ -231,14 +231,14 @@ SlashCmdList.POSTDING("")
 assert(opened == 42)
 local getItemInfo = C_Item.GetItemInfo
 C_Item.GetItemInfo = function() end
-C_AuctionHouse.ConfirmCommoditiesPurchase(4304, 20)
-fire("AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION", "Dickes Leder", 20)
+C_AuctionHouse.ConfirmCommoditiesPurchase(4304, 35)
+fire("AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION", "Dickes Leder", 35)
 C_Item.GetItemInfo = getItemInfo
 unread, senders = true, { AUCTION_HOUSE }
 fire("UPDATE_PENDING_MAIL")
 fire("UPDATE_PENDING_MAIL")
 expectItemIcon(104304)
-expect("gekauft (1×)")
+expect("gekauft (35×)")
 assert(texture("Coins.tga") and not texture("Envelope.tga"))
 advance(3.75)
 local coins = assert(texture("Coins.tga"))
@@ -501,7 +501,7 @@ expect("Dickes Leder“ verkauft (2×)")
 advance(4.2)
 expect("Wollstoff“ verkauft (1×)")
 advance(4.3)
-expect("Wollstoff“ gekauft (1×)")
+expect("Wollstoff“ gekauft (55×)")
 advance(10)
 assert(table.concat(sounds, ",") == "Ding.ogg,Sale.ogg,Sale.ogg,Sale.ogg,Ding.ogg")
 

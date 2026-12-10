@@ -335,7 +335,7 @@ local function Sound(kind)
 end
 
 local function StartPopup(entry, summary)
-    current, count, isSummary = entry, 1, summary
+    current, count, isSummary = entry, entry.quantity or 1, summary
     age, intro, pulse = 0, 0, 0.24
     originX, originY = Centre(driver)
     if not originX then
@@ -361,7 +361,7 @@ end
 
 local function Increment(entry)
     MergeArrivals(current, entry)
-    count = count + 1
+    count = count + (entry.quantity or 1)
     current.icon = current.icon or entry.icon
     age, pulse = 0, 0
     Render()
@@ -377,7 +377,7 @@ end
 local function Append(queue, entry, groupAll)
     for index = #queue, groupAll and 1 or math.max(1, #queue), -1 do
         local group = queue[index]
-        if Matches(group, entry) then
+        if Matches(group, entry) and group.quantity == entry.quantity then
             MergeArrivals(group, entry)
             group.remaining = group.remaining + entry.remaining
             group.icon = group.icon or entry.icon
@@ -387,11 +387,11 @@ local function Append(queue, entry, groupAll)
     queue[#queue + 1] = entry
 end
 
-local function Deliver(kind, name, icon, key, closedMailboxArrival)
+local function Deliver(kind, name, icon, key, closedMailboxArrival, quantity)
     if not Enabled(kind) then return end
     local entry = {
         kind = kind, name = name and name:gsub("|", "||"), icon = icon,
-        key = key or name, remaining = 1,
+        key = key or name, remaining = 1, quantity = quantity,
         inboxRevision = closedMailboxArrival and inboxRevision or nil,
         arrivals = closedMailboxArrival and 1 or 0,
     }
@@ -548,9 +548,9 @@ local function AuctionItem(item, knownID)
     return name, icon, id and tostring(id) or name
 end
 
-local function AddAuction(kind, item, knownID)
+local function AddAuction(kind, item, knownID, quantity)
     local name, icon, identity = AuctionItem(item, knownID)
-    Deliver(kind, name, kind ~= "expired" and icon or nil, identity)
+    Deliver(kind, name, kind ~= "expired" and icon or nil, identity, nil, quantity)
 end
 
 local function MailSignal()
@@ -744,7 +744,8 @@ watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
                 itemID = purchase.itemID
             end
         end
-        AddAuction("purchase", notification, itemID)
+        local quantity = IsValidMailCount(item) and item > 0 and item or nil
+        AddAuction("purchase", notification, itemID, quantity)
     elseif event == "AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION"
         or event == "AUCTION_HOUSE_SHOW_NOTIFICATION" then
         local types = Enum.AuctionHouseNotification
