@@ -141,6 +141,7 @@ end
 
 local badge, badgeText, badgeParent, fallbackMailIcon
 local mailboxCount
+local hookedMailIcons = {}
 
 local function Destination()
     local icon = MailIcon()
@@ -169,9 +170,18 @@ end
 
 local function UpdateBadge()
     if not Minimap then return end
+    local icon = MailIcon()
+    if icon and not hookedMailIcons[icon] then
+        hookedMailIcons[icon] = true
+        local function UpdateAfterLayout()
+            C_Timer.After(0, UpdateBadge)
+        end
+        icon:HookScript("OnShow", UpdateAfterLayout)
+        icon:HookScript("OnHide", UpdateAfterLayout)
+    end
     if not badge then
         fallbackMailIcon = CreateFrame("Frame", nil, Minimap)
-        fallbackMailIcon:SetFrameStrata("HIGH")
+        fallbackMailIcon:SetFrameStrata("DIALOG")
         fallbackMailIcon:SetSize(26, 26)
         fallbackMailIcon:SetPoint("TOPRIGHT", Minimap, "TOPRIGHT", -5, -12)
         fallbackMailIcon:EnableMouse(false)
@@ -181,7 +191,7 @@ local function UpdateBadge()
         fallbackMailIcon:Hide()
 
         badge = CreateFrame("Frame", nil, Minimap)
-        badge:SetFrameStrata("HIGH")
+        badge:SetFrameStrata("DIALOG")
         badge:SetFrameLevel(50)
         badge:SetSize(22, 22)
         badge:EnableMouse(false)
@@ -203,7 +213,6 @@ local function UpdateBadge()
         fallbackMailIcon:Hide()
         return
     end
-    local icon = MailIcon()
     local nativeVisible = icon and icon:IsVisible()
     fallbackMailIcon:SetShown(not nativeVisible)
     local anchor = nativeVisible and icon or fallbackMailIcon
@@ -495,11 +504,22 @@ end
 
 local function MailSignal()
     local first, second, third = GetLatestThreeSenders()
-    local names = {}
-    if first then names[first] = true end
-    if second then names[second] = true end
-    if third then names[third] = true end
-    return HasNewMail(), first, names
+    return HasNewMail(), first, { first, second, third }
+end
+
+local function NotifyPendingMail(senders, previous)
+    local counts = {}
+    for _, name in ipairs(previous) do
+        counts[name] = (counts[name] or 0) + 1
+    end
+    for _, name in ipairs(senders) do
+        local count = counts[name] or 0
+        if count == 0 then
+            AddMail(name)
+        else
+            counts[name] = count - 1
+        end
+    end
 end
 
 -- Headers have no stable mail ID. Compare sender/subject multiplicity so a
@@ -523,7 +543,7 @@ end
 local watcher = CreateFrame("Frame")
 for _, event in ipairs({
     "ADDON_LOADED", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED",
-    "PLAYER_ENTERING_WORLD", "PLAYER_LEAVING_WORLD", "UPDATE_PENDING_MAIL",
+    "PLAYER_ENTERING_WORLD", "UPDATE_PENDING_MAIL",
     "MAIL_SHOW", "MAIL_CLOSED", "MAIL_INBOX_UPDATE",
     "AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION", "AUCTION_HOUSE_SHOW_NOTIFICATION",
     "AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION",
@@ -531,15 +551,10 @@ for _, event in ipairs({
     watcher:RegisterEvent(event)
 end
 
-local quietUntil, inboxOpen, lastTotal = math.huge, false, nil
+local inboxOpen, lastTotal = false, nil
 local lastHeaders = {}
 local hadNew, lastSenders
 local recentAuctions = {}
-
-local function ResetMailSignal()
-    local hasNew, _, senders = MailSignal()
-    hadNew, lastSenders = hasNew, senders
-end
 
 local function SeenAuction(notification, auctionID)
     if not auctionID or auctionID == 0 then return false end
@@ -589,11 +604,11 @@ watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
             kind = "purchase"
         end
         if kind and not SeenAuction(notification, auctionID) then AddAuction(kind, item) end
-    elseif event == "PLAYER_LEAVING_WORLD" then
-        quietUntil = math.huge
     elseif event == "PLAYER_ENTERING_WORLD" then
-        quietUntil = GetTime() + 1
-        ResetMailSignal()
+        if not lastSenders then
+            local hasNew, _, senders = MailSignal()
+            hadNew, lastSenders = hasNew, senders
+        end
         UpdateBadge()
         C_Timer.After(1, UpdateBadge)
         local _, instanceType = IsInInstance()
@@ -602,13 +617,10 @@ watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
         UpdateVisibility()
     elseif event == "MAIL_SHOW" then
         inboxOpen, lastTotal, lastHeaders = true, nil, {}
-        ResetMailSignal()
     elseif event == "MAIL_CLOSED" then
         inboxOpen, lastTotal, lastHeaders = false, nil, {}
-        ResetMailSignal()
         UpdateBadge()
         C_Timer.After(0, UpdateBadge)
-        quietUntil = math.max(quietUntil, GetTime() + 0.4)
     elseif event == "MAIL_INBOX_UPDATE" and inboxOpen then
         local loaded, total = GetInboxNumItems()
         if type(total) == "number" and total >= 0 and total < math.huge and total % 1 == 0 then
@@ -634,10 +646,16 @@ watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
         end
     elseif event == "UPDATE_PENDING_MAIL" then
         local hasNew, sender, senders = MailSignal()
-        -- Closed-mailbox updates contain no stable message ID or total count.
-        if not inboxOpen and GetTime() >= quietUntil and hasNew
-            and (not hadNew or sender and not lastSenders[sender]) then
-            AddMail(sender)
+        if inboxOpen then
+            if hasNew and MailFrame and MailFrame:IsVisible() and MailFrame.RefreshInbox then
+                MailFrame:RefreshInbox()
+            end
+        elseif lastSenders and hasNew then
+            if not hadNew then
+                AddMail(sender)
+            else
+                NotifyPendingMail(senders, lastSenders)
+            end
         end
         hadNew, lastSenders = hasNew, senders
         UpdateBadge()

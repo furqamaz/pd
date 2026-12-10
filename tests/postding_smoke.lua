@@ -14,8 +14,20 @@ function methods:CreateFontString() return frame(self) end
 function methods:SetScript(name, callback) self.scripts[name] = callback end
 function methods:RegisterEvent(name) self.events[name] = true end
 function methods:UnregisterEvent(name) self.events[name] = nil end
-function methods:Show() self.visible = true end
-function methods:Hide() self.visible = false end
+function methods:HookScript(name, callback)
+    assert(not self.scripts[name])
+    self.scripts[name] = callback
+end
+function methods:Show()
+    local changed = not self.visible
+    self.visible = true
+    if changed and self.scripts.OnShow then self.scripts.OnShow(self) end
+end
+function methods:Hide()
+    local changed = self.visible
+    self.visible = false
+    if changed and self.scripts.OnHide then self.scripts.OnHide(self) end
+end
 function methods:SetShown(value)
     assert(type(value) == "boolean")
     self.visible = value
@@ -154,8 +166,14 @@ end
 local function badge(expected)
     if expected then
         local background = assert(texture("MailBadge.tga"))
-        local label = assert(textObject(expected))
-        assert(label.text == expected and label.parent == background.parent)
+        local found = false
+        for _, object in ipairs(frames) do
+            if object.parent == background.parent and object.text == expected and object:IsVisible() then
+                found = true
+                break
+            end
+        end
+        assert(found, "Missing badge label: " .. expected)
     else
         assert(not texture("MailBadge.tga"))
     end
@@ -258,6 +276,48 @@ assert(texture("MailBadge.tga").parent.scale == 1)
 MinimapCluster.IndicatorFrame.MailFrame:Show()
 fire("UPDATE_PENDING_MAIL")
 assert(texture("MailBadge.tga").parent.point[2] == MinimapCluster.IndicatorFrame.MailFrame)
+
+-- A native mail indicator can hide without a pending-mail event.
+MinimapCluster.IndicatorFrame.MailFrame:Hide()
+advance(0.05)
+badge("99+")
+assert(texture("MailBadge.tga").parent.point[2] ~= MinimapCluster.IndicatorFrame.MailFrame)
+assert(texture("Envelope.tga"))
+
+-- New mail immediately after a zone change or closing the inbox is still shown.
+start(nil, { total = 3 }, { "Nekrot" })
+fire("PLAYER_ENTERING_WORLD")
+senders = { "Nekrot", "Nekrot" }
+fire("UPDATE_PENDING_MAIL")
+fire("UPDATE_PENDING_MAIL")
+expect("Nekrot erhalten. (1×)")
+badge("3")
+fire("MAIL_SHOW")
+mailbox({}, 3)
+fire("MAIL_CLOSED")
+senders = { "Andere", "Nekrot", "Nekrot" }
+fire("UPDATE_PENDING_MAIL")
+advance(4.3)
+expect("Andere erhalten. (1×)")
+badge("3")
+advance(4.3)
+assert(#sounds == 2)
+
+-- Pending-mail signals request an inbox refresh while it can return a total.
+start()
+local refreshed = 0
+MailFrame = frame()
+MailFrame.RefreshInbox = function() refreshed = refreshed + 1 end
+fire("MAIL_SHOW")
+mailbox({}, 0)
+unread, senders = true, { "Nekrot" }
+fire("UPDATE_PENDING_MAIL")
+assert(refreshed == 1 and #sounds == 0)
+mailbox({ { sender = "Nekrot", subject = "Neu" } }, 1)
+expect("Nekrot erhalten. (1×)")
+badge("1")
+fire("MAIL_CLOSED")
+MailFrame = nil
 
 start({ combatSummary = true, hideExpired = true }, { total = 98 })
 badge("98")
