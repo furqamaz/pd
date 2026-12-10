@@ -164,7 +164,11 @@ local function start(savedOptions, savedMailbox, oldSenders)
     UIParent, Minimap, SlashCmdList = frame(), frame(), {}
     MinimapCluster = { IndicatorFrame = { MailFrame = frame(Minimap) } }
     MinimapCluster.IndicatorFrame.MailFrame:Hide()
-    C_AuctionHouse = { CancelAuction = function() end, GetOwnedAuctions = function() return {} end }
+    C_AuctionHouse = {
+        CancelAuction = function() end,
+        ConfirmCommoditiesPurchase = function() end,
+        GetOwnedAuctions = function() return {} end,
+    }
     dofile("PostDing/PostDing.lua")
     fire("ADDON_LOADED", "PostDing")
     fire("PLAYER_ENTERING_WORLD")
@@ -225,7 +229,11 @@ end
 start()
 SlashCmdList.POSTDING("")
 assert(opened == 42)
+local getItemInfo = C_Item.GetItemInfo
+C_Item.GetItemInfo = function() end
+C_AuctionHouse.ConfirmCommoditiesPurchase(4304, 20)
 fire("AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION", "Dickes Leder", 20)
+C_Item.GetItemInfo = getItemInfo
 unread, senders = true, { AUCTION_HOUSE }
 fire("UPDATE_PENDING_MAIL")
 fire("UPDATE_PENDING_MAIL")

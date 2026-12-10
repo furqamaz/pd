@@ -599,6 +599,7 @@ for _, event in ipairs({
     "PLAYER_INTERACTION_MANAGER_FRAME_SHOW", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE",
     "AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION", "AUCTION_HOUSE_SHOW_NOTIFICATION",
     "AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION", "AUCTION_CANCELED", "OWNED_AUCTIONS_UPDATED",
+    "COMMODITY_PURCHASE_FAILED",
 }) do
     watcher:RegisterEvent(event)
 end
@@ -692,6 +693,13 @@ hooksecurefunc(C_AuctionHouse, "CancelAuction", function(auctionID)
     end
 end)
 
+-- Commodity confirmation carries the item ID, while the won event carries only
+-- its localized name and quantity. Keep the ID briefly for icon lookup.
+local pendingCommodity
+hooksecurefunc(C_AuctionHouse, "ConfirmCommoditiesPurchase", function(itemID, quantity)
+    pendingCommodity = { itemID = itemID, quantity = quantity, expires = GetTime() + 15 }
+end)
+
 watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
     if event == "ADDON_LOADED" and notification == "PostDing" then
         PostDingSettings = type(PostDingSettings) == "table" and PostDingSettings or {}
@@ -724,9 +732,19 @@ watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
             pendingCancellation[notification] = nil
             if GetTime() <= deadline then Deliver("removed") end
         end
+    elseif event == "COMMODITY_PURCHASE_FAILED" then
+        pendingCommodity = nil
     elseif event == "AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION" then
-        -- The second argument is stack size, not the number of purchases.
-        AddAuction("purchase", notification)
+        local purchase = pendingCommodity
+        pendingCommodity = nil
+        local itemID
+        if purchase and GetTime() <= purchase.expires then
+            local name = C_Item.GetItemNameByID(purchase.itemID)
+            if name == notification or (not name and purchase.quantity == item) then
+                itemID = purchase.itemID
+            end
+        end
+        AddAuction("purchase", notification, itemID)
     elseif event == "AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION"
         or event == "AUCTION_HOUSE_SHOW_NOTIFICATION" then
         local types = Enum.AuctionHouseNotification
