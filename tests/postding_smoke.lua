@@ -241,6 +241,24 @@ advance(0.6)
 assert(#sounds == 1 and not textObject("Post von der Auktion"))
 badge("1")
 
+-- One purchase can have two confirmation variants and a delayed mail signal.
+start(nil, { total = 0 })
+fire("AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION", "Dickes Leder", 35)
+auction("AuctionWon", "|Hitem:4304|h[Dickes Leder]|h", 44)
+advance(11)
+badge("1")
+unread = true
+fire("UPDATE_PENDING_MAIL")
+advance(0.5)
+senders = { AUCTION_HOUSE }
+fire("UPDATE_PENDING_MAIL")
+advance(5)
+badge("1")
+assert(#sounds == 1)
+fire("MAIL_SHOW")
+mailbox({}, 1)
+badge("1")
+
 start(nil, { total = 5 })
 for _ = 1, 3 do
     fire("AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION", "Dickes Leder", 35)

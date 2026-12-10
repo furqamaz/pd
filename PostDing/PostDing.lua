@@ -676,7 +676,8 @@ local function ObservePendingMail(afterEvent)
         end
     elseif lastSenders and hasNew then
         if not hadNew then
-            if not sender and not afterEvent then return end
+            if not sender and (not afterEvent
+                or (pendingPurchaseMail > 0 and GetTime() <= purchaseMailDeadline)) then return end
             AddMail(sender, nil, nil, nil, true)
             awaitingSender = not sender
         elseif awaitingSender and sender then
@@ -689,13 +690,34 @@ local function ObservePendingMail(afterEvent)
     hadNew, lastSenders = hasNew, senders
 end
 
-local function AnnouncePurchase()
+-- Pair the two purchase event variants only when they identify the same item.
+-- Repeated confirmations from the same variant can be separate purchases.
+local recentPurchaseEvents = {}
+local function AnnouncePurchase(source, item)
+    if type(item) == "string" and item ~= "" then
+        local name = item:match("|h%[(.-)%]|h") or item
+        local previous = recentPurchaseEvents[name]
+        if previous then
+            if previous.source ~= source then
+                previous.count = previous.count - 1
+                if previous.count == 0 then recentPurchaseEvents[name] = nil end
+                return
+            end
+            previous.count = previous.count + 1
+        else
+            local record = { source = source, count = 1 }
+            recentPurchaseEvents[name] = record
+            C_Timer.After(1, function()
+                if recentPurchaseEvents[name] == record then recentPurchaseEvents[name] = nil end
+            end)
+        end
+    end
     local closedMailbox = not inboxOpen and not IsMailFrameVisible()
     if closedMailbox then
         local now = GetTime()
         if now > purchaseMailDeadline then pendingPurchaseMail = 0 end
         pendingPurchaseMail = pendingPurchaseMail + 1
-        purchaseMailDeadline = now + 10
+        purchaseMailDeadline = now + 60
     end
     Deliver("purchase", nil, nil, nil, closedMailbox)
 end
@@ -750,7 +772,7 @@ watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
             if GetTime() <= deadline then Deliver("removed") end
         end
     elseif event == "AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION" then
-        AnnouncePurchase()
+        AnnouncePurchase("commodity", notification)
     elseif event == "AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION"
         or event == "AUCTION_HOUSE_SHOW_NOTIFICATION" then
         local types = Enum.AuctionHouseNotification
@@ -759,13 +781,13 @@ watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
             kind = "sale"
         elseif notification == types.AuctionExpired then
             kind = "expired"
-        elseif notification == types.AuctionWon then
+        elseif notification == types.AuctionWon and event == "AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION" then
             kind = "purchase"
         end
         if kind and auctionID then pendingCancellation[auctionID] = nil end
         if kind and not SeenAuction(notification, auctionID) then
             if kind == "purchase" then
-                AnnouncePurchase()
+                AnnouncePurchase("formatted", item)
             else
                 AddAuction(kind, item, ownedItems[auctionID] or previousOwnedItems[auctionID])
             end
