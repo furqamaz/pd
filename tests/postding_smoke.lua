@@ -43,6 +43,7 @@ function methods:GetHeight() return self.height or 600 end
 function methods:SetWidth(width) self.width = width end
 function methods:SetHeight(height) self.height = height end
 function methods:GetStringHeight() return 30 end
+function methods:GetStringWidth() return 230 end
 function methods:SetTexture(texture) self.texture = texture end
 function methods:SetText(text) self.text = text end
 function methods:SetAlpha(alpha) self.alpha = alpha end
@@ -96,8 +97,15 @@ C_Item = {
         return ({ [4304] = "Dickes Leder", [2592] = "Wollstoff" })[id]
     end,
     GetItemInfoInstant = function(item)
-        local id = tonumber(item) or ({ ["Dickes Leder"] = 4304, Wollstoff = 2592 })[item]
-        if id then return id, nil, nil, nil, id + 100000 end
+        if type(item) == "number" then return item, nil, nil, nil, item + 100000 end
+    end,
+    GetItemIconByID = function(id) return id + 100000 end,
+    GetItemInfo = function(name)
+        local id = ({ ["Dickes Leder"] = 4304, Wollstoff = 2592 })[name]
+        if id then
+            return name, "|Hitem:" .. id .. "|h[" .. name .. "]|h",
+                nil, nil, nil, nil, nil, nil, nil, id + 100000
+        end
     end,
 }
 Settings = {
@@ -156,7 +164,7 @@ local function start(savedOptions, savedMailbox, oldSenders)
     UIParent, Minimap, SlashCmdList = frame(), frame(), {}
     MinimapCluster = { IndicatorFrame = { MailFrame = frame(Minimap) } }
     MinimapCluster.IndicatorFrame.MailFrame:Hide()
-    C_AuctionHouse = { CancelAuction = function() end }
+    C_AuctionHouse = { CancelAuction = function() end, GetOwnedAuctions = function() return {} end }
     dofile("PostDing/PostDing.lua")
     fire("ADDON_LOADED", "PostDing")
     fire("PLAYER_ENTERING_WORLD")
@@ -173,9 +181,19 @@ local function expect(fragment)
     assert(textObject(fragment), "Missing visible text: " .. fragment)
 end
 
+local function expectItemIcon(id)
+    for _, object in ipairs(frames) do
+        if object:IsVisible() and object.texture == id then
+            assert(object.point[4] < 0)
+            return
+        end
+    end
+    error("Missing visible item texture: " .. id)
+end
+
 local function texture(file)
     for _, object in ipairs(frames) do
-        if object:IsVisible() and object.texture and object.texture:sub(-#file) == file then return object end
+        if object:IsVisible() and type(object.texture) == "string" and object.texture:sub(-#file) == file then return object end
     end
 end
 
@@ -211,7 +229,7 @@ fire("AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION", "Dickes Leder", 20)
 unread, senders = true, { AUCTION_HOUSE }
 fire("UPDATE_PENDING_MAIL")
 fire("UPDATE_PENDING_MAIL")
-expect("|T104304:34:34:0:0|t")
+expectItemIcon(104304)
 expect("gekauft (1×)")
 assert(texture("Coins.tga") and not texture("Envelope.tga"))
 advance(3.75)
@@ -233,12 +251,23 @@ auction("AuctionSold", "Wollstoff", 14)
 auction("AuctionSold", "Dickes Leder", 15)
 auction("AuctionSold", "Dickes Leder", 15)
 expect("„Dickes Leder“ verkauft (2×)")
-expect("|T104304:34:34:0:0|t")
+expectItemIcon(104304)
 advance(4.3)
 expect("„Wollstoff“ verkauft (1×)")
-expect("|T102592:34:34:0:0|t")
+expectItemIcon(102592)
 advance(4.3)
 assert(#sounds == 3)
+
+start()
+C_AuctionHouse.GetOwnedAuctions = function()
+    return { { auctionID = 99, itemKey = { itemID = 2592 } } }
+end
+fire("OWNED_AUCTIONS_UPDATED")
+C_AuctionHouse.GetOwnedAuctions = function() return {} end
+fire("OWNED_AUCTIONS_UPDATED")
+fire("AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION", Enum.AuctionHouseNotification.AuctionSold, nil, 99)
+expect("„Wollstoff“ verkauft (1×)")
+expectItemIcon(102592)
 
 start()
 fire("AUCTION_CANCELED", 15)

@@ -111,6 +111,10 @@ message:SetShadowOffset(0, -2)
 message:SetJustifyH("CENTER")
 message:SetSpacing(3)
 
+local itemIcon = copy:CreateTexture(nil, "OVERLAY")
+itemIcon:SetSize(34, 34)
+itemIcon:Hide()
+
 local lifetime = 3.4
 local flightTime = 0.73
 local age, intro, pulse = 0, 0, 0
@@ -267,14 +271,22 @@ local function TextFor(entry, n)
 end
 
 local function Render()
-    local text = TextFor(current, count)
-    if current.icon then text = ("|T%s:34:34:0:0|t  %s"):format(current.icon, text) end
-    copy:SetWidth(math.min(680, root:GetWidth() - 24))
+    local hasIcon = current.icon ~= nil
+    local width = math.min(680, root:GetWidth() - 24)
+    copy:SetWidth(width)
     heading:SetShown(isSummary == true)
     message:ClearAllPoints()
-    message:SetPoint("TOPLEFT", copy, "TOPLEFT", 18, isSummary and -29 or -12)
-    message:SetPoint("TOPRIGHT", copy, "TOPRIGHT", -18, isSummary and -29 or -12)
-    message:SetText(text)
+    local top = isSummary and -29 or -12
+    message:SetPoint("TOPLEFT", copy, "TOPLEFT", hasIcon and 58 or 18, top)
+    message:SetPoint("TOPRIGHT", copy, "TOPRIGHT", -18, top)
+    message:SetText(TextFor(current, count))
+    if hasIcon then
+        local textWidth = math.min(message:GetStringWidth(), width - 76)
+        itemIcon:ClearAllPoints()
+        itemIcon:SetPoint("CENTER", message, "CENTER", -textWidth / 2 - 22, 0)
+        itemIcon:SetTexture(current.icon)
+    end
+    itemIcon:SetShown(hasIcon)
     copy:SetHeight(math.max(38, message:GetStringHeight()) + (isSummary and 43 or 25))
 end
 
@@ -502,23 +514,42 @@ local function AddMail(sender, invoice, subject, canReply, closedMailboxArrival)
     end
 end
 
-local function AuctionItem(item)
-    if type(item) ~= "number" and (type(item) ~= "string" or item == "") then return end
-    local name, id
-    if type(item) == "number" then
-        id = item
-        name = C_Item.GetItemNameByID(id)
-    else
-        name = item:match("|h%[(.-)%]|h") or item
-        id = tonumber(item:match("|Hitem:(%d+)"))
+local ownedItems, previousOwnedItems = {}, {}
+
+local function UpdateOwnedItems()
+    previousOwnedItems, ownedItems = ownedItems, {}
+    for _, auction in ipairs(C_AuctionHouse.GetOwnedAuctions()) do
+        ownedItems[auction.auctionID] = auction.itemKey.itemID
     end
-    if not name or name == "" then return end
-    local resolvedID, _, _, _, icon = C_Item.GetItemInfoInstant(id or name)
-    return name, icon, (id or resolvedID) and tostring(id or resolvedID) or name
 end
 
-local function AddAuction(kind, item)
-    local name, icon, identity = AuctionItem(item)
+local function AuctionItem(item, knownID)
+    local name, id = nil, knownID
+    if type(item) == "number" then
+        id = item
+    elseif type(item) == "string" and item ~= "" then
+        name = item:match("|h%[(.-)%]|h") or item
+        id = tonumber(item:match("|Hitem:(%d+)")) or id
+    end
+    if not id and not name then return end
+
+    local lookup = id or name
+    local resolvedID, _, _, _, icon = C_Item.GetItemInfoInstant(lookup)
+    id = resolvedID or id
+    if id then
+        name = name or C_Item.GetItemNameByID(id)
+        icon = icon or C_Item.GetItemIconByID(id)
+    end
+    if not icon and name then
+        local _, link, _, _, _, _, _, _, _, texture = C_Item.GetItemInfo(lookup)
+        icon = texture
+        id = id or (link and tonumber(link:match("|Hitem:(%d+)")))
+    end
+    return name, icon, id and tostring(id) or name
+end
+
+local function AddAuction(kind, item, knownID)
+    local name, icon, identity = AuctionItem(item, knownID)
     Deliver(kind, name, kind ~= "expired" and icon or nil, identity)
 end
 
@@ -567,7 +598,7 @@ for _, event in ipairs({
     "MAIL_SHOW", "MAIL_CLOSED", "MAIL_INBOX_UPDATE",
     "PLAYER_INTERACTION_MANAGER_FRAME_SHOW", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE",
     "AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION", "AUCTION_HOUSE_SHOW_NOTIFICATION",
-    "AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION", "AUCTION_CANCELED",
+    "AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION", "AUCTION_CANCELED", "OWNED_AUCTIONS_UPDATED",
 }) do
     watcher:RegisterEvent(event)
 end
@@ -685,6 +716,8 @@ watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
     elseif event == "PLAYER_REGEN_ENABLED" then
         inCombat = false
         UpdateVisibility()
+    elseif event == "OWNED_AUCTIONS_UPDATED" then
+        UpdateOwnedItems()
     elseif event == "AUCTION_CANCELED" then
         local deadline = pendingCancellation[notification]
         if deadline then
@@ -706,7 +739,10 @@ watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
             kind = "purchase"
         end
         if kind and auctionID then pendingCancellation[auctionID] = nil end
-        if kind and not SeenAuction(notification, auctionID) then AddAuction(kind, item) end
+        if kind and not SeenAuction(notification, auctionID) then
+            local knownID = kind ~= "purchase" and (ownedItems[auctionID] or previousOwnedItems[auctionID])
+            AddAuction(kind, item, knownID or nil)
+        end
     elseif event == "PLAYER_ENTERING_WORLD" then
         pendingCancellation = {}
         if not lastSenders then
