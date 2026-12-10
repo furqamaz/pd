@@ -241,7 +241,7 @@ local function IsMail(kind)
 end
 
 local function UsesEnvelope(kind)
-    return IsMail(kind) or kind == "removed"
+    return IsMail(kind) or kind == "removed" or kind == "purchase"
 end
 
 local function TextFor(entry, n)
@@ -253,11 +253,8 @@ local function TextFor(entry, n)
         return L("Du hast Rückerstattungen von der Auktion erhalten. (%d×)", "You received auction refunds. (%d×)"):format(n)
     elseif kind == "removed" then
         return L("Rücksendung: Auktion abgebrochen", "Return: Auction canceled")
-    elseif kind == "auction" then
-        return L("Du hast Post vom Auktionshaus erhalten. (%d×)", "You received mail from the Auction House. (%d×)"):format(n)
-    elseif kind == "purchase" then
-        if name then return L("„%s“ gekauft (%d×)", "“%s” purchased (%d×)"):format(name, n) end
-        return L("Auktionshaus · Gekauft (%d×)", "Auction House · Purchased (%d×)"):format(n)
+    elseif kind == "auction" or kind == "purchase" then
+        return L("Du hast Post von der Auktion erhalten.", "You received auction mail.")
     elseif kind == "sale" then
         if name then return L("„%s“ verkauft (%d×)", "“%s” sold (%d×)"):format(name, n) end
         return L("Auktionshaus · Verkauft (%d×)", "Auction House · Sold (%d×)"):format(n)
@@ -335,7 +332,7 @@ local function Sound(kind)
 end
 
 local function StartPopup(entry, summary)
-    current, count, isSummary = entry, entry.quantity or 1, summary
+    current, count, isSummary = entry, 1, summary
     age, intro, pulse = 0, 0, 0.24
     originX, originY = Centre(driver)
     if not originX then
@@ -361,7 +358,7 @@ end
 
 local function Increment(entry)
     MergeArrivals(current, entry)
-    count = count + (entry.quantity or 1)
+    count = count + 1
     current.icon = current.icon or entry.icon
     age, pulse = 0, 0
     Render()
@@ -371,13 +368,13 @@ end
 
 local function Matches(first, second)
     return first.kind == second.kind and first.key == second.key
-        and (first.key ~= nil or IsMail(first.kind) or first.kind == "removed")
+        and (first.key ~= nil or IsMail(first.kind) or first.kind == "removed" or first.kind == "purchase")
 end
 
 local function Append(queue, entry, groupAll)
     for index = #queue, groupAll and 1 or math.max(1, #queue), -1 do
         local group = queue[index]
-        if Matches(group, entry) and group.quantity == entry.quantity then
+        if Matches(group, entry) then
             MergeArrivals(group, entry)
             group.remaining = group.remaining + entry.remaining
             group.icon = group.icon or entry.icon
@@ -387,11 +384,11 @@ local function Append(queue, entry, groupAll)
     queue[#queue + 1] = entry
 end
 
-local function Deliver(kind, name, icon, key, closedMailboxArrival, quantity)
+local function Deliver(kind, name, icon, key, closedMailboxArrival)
     if not Enabled(kind) then return end
     local entry = {
         kind = kind, name = name and name:gsub("|", "||"), icon = icon,
-        key = key or name, remaining = 1, quantity = quantity,
+        key = key or name, remaining = 1,
         inboxRevision = closedMailboxArrival and inboxRevision or nil,
         arrivals = closedMailboxArrival and 1 or 0,
     }
@@ -485,7 +482,9 @@ ClosePopup()
 
 local function IsAuctionHouse(sender)
     return type(sender) == "string" and sender ~= ""
-        and (sender == AUCTION_HOUSE or sender == "Auktionshaus" or sender == "Auction House")
+        and (sender == AUCTION_HOUSE or sender == "Auktionshaus" or sender == "Auction House"
+            or sender == "Auktionshaus der Horde" or sender == "Auktionshaus der Allianz"
+            or sender == "Horde Auction House" or sender == "Alliance Auction House")
 end
 
 local function IsAuctionReturn(sender, subject, canReply)
@@ -548,9 +547,9 @@ local function AuctionItem(item, knownID)
     return name, icon, id and tostring(id) or name
 end
 
-local function AddAuction(kind, item, knownID, quantity)
+local function AddAuction(kind, item, knownID)
     local name, icon, identity = AuctionItem(item, knownID)
-    Deliver(kind, name, kind ~= "expired" and icon or nil, identity, nil, quantity)
+    Deliver(kind, name, kind ~= "expired" and icon or nil, identity)
 end
 
 local function MailSignal()
@@ -599,7 +598,6 @@ for _, event in ipairs({
     "PLAYER_INTERACTION_MANAGER_FRAME_SHOW", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE",
     "AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION", "AUCTION_HOUSE_SHOW_NOTIFICATION",
     "AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION", "AUCTION_CANCELED", "OWNED_AUCTIONS_UPDATED",
-    "COMMODITY_PURCHASE_FAILED",
 }) do
     watcher:RegisterEvent(event)
 end
@@ -700,13 +698,6 @@ hooksecurefunc(C_AuctionHouse, "CancelAuction", function(auctionID)
     end
 end)
 
--- Commodity confirmation carries the item ID, while the won event carries only
--- its localized name and quantity. Keep the ID briefly for icon lookup.
-local pendingCommodity
-hooksecurefunc(C_AuctionHouse, "ConfirmCommoditiesPurchase", function(itemID, quantity)
-    pendingCommodity = { itemID = itemID, quantity = quantity, expires = GetTime() + 15 }
-end)
-
 watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
     if event == "ADDON_LOADED" and notification == "PostDing" then
         PostDingSettings = type(PostDingSettings) == "table" and PostDingSettings or {}
@@ -739,20 +730,8 @@ watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
             pendingCancellation[notification] = nil
             if GetTime() <= deadline then Deliver("removed") end
         end
-    elseif event == "COMMODITY_PURCHASE_FAILED" then
-        pendingCommodity = nil
     elseif event == "AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION" then
-        local purchase = pendingCommodity
-        pendingCommodity = nil
-        local itemID
-        if purchase and GetTime() <= purchase.expires then
-            local name = C_Item.GetItemNameByID(purchase.itemID)
-            if name == notification or (not name and purchase.quantity == item) then
-                itemID = purchase.itemID
-            end
-        end
-        local quantity = IsValidMailCount(item) and item > 0 and item or nil
-        AddAuction("purchase", notification, itemID, quantity)
+        Deliver("purchase")
     elseif event == "AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION"
         or event == "AUCTION_HOUSE_SHOW_NOTIFICATION" then
         local types = Enum.AuctionHouseNotification
@@ -766,8 +745,11 @@ watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
         end
         if kind and auctionID then pendingCancellation[auctionID] = nil end
         if kind and not SeenAuction(notification, auctionID) then
-            local knownID = kind ~= "purchase" and (ownedItems[auctionID] or previousOwnedItems[auctionID])
-            AddAuction(kind, item, knownID or nil)
+            if kind == "purchase" then
+                Deliver(kind)
+            else
+                AddAuction(kind, item, ownedItems[auctionID] or previousOwnedItems[auctionID])
+            end
         end
     elseif event == "PLAYER_ENTERING_WORLD" then
         pendingCancellation = {}
@@ -852,7 +834,7 @@ SlashCmdList.POSTDING = function(command)
             UpdateBadge()
         end)
     elseif command == "test kauf" then
-        AddAuction("purchase", ExampleItem())
+        Deliver("purchase")
     elseif command == "test verkauf" then
         AddAuction("sale", ExampleItem())
     elseif command == "test abbruch" then
@@ -870,7 +852,7 @@ SlashCmdList.POSTDING = function(command)
         end
         Advance()
     elseif command == "test auktion" then
-        AddAuction("purchase", ExampleItem())
+        Deliver("purchase")
         AddAuction("sale", ExampleItem())
         AddAuction("expired", ExampleItem())
         AddMail(AUCTION_HOUSE or L("Auktionshaus", "Auction House"))

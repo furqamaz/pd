@@ -166,7 +166,6 @@ local function start(savedOptions, savedMailbox, oldSenders)
     MinimapCluster.IndicatorFrame.MailFrame:Hide()
     C_AuctionHouse = {
         CancelAuction = function() end,
-        ConfirmCommoditiesPurchase = function() end,
         GetOwnedAuctions = function() return {} end,
     }
     dofile("PostDing/PostDing.lua")
@@ -229,28 +228,23 @@ end
 start()
 SlashCmdList.POSTDING("")
 assert(opened == 42)
-local getItemInfo = C_Item.GetItemInfo
-C_Item.GetItemInfo = function() end
-C_AuctionHouse.ConfirmCommoditiesPurchase(4304, 35)
 fire("AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION", "Dickes Leder", 35)
-C_Item.GetItemInfo = getItemInfo
-unread, senders = true, { AUCTION_HOUSE }
+expect("Du hast Post von der Auktion erhalten.")
+assert(texture("Envelope.tga") and not texture("Coins.tga"))
+badge(nil)
+unread, senders = true, { "Auktionshaus der Horde" }
 fire("UPDATE_PENDING_MAIL")
 fire("UPDATE_PENDING_MAIL")
-expectItemIcon(104304)
-expect("gekauft (35×)")
-assert(texture("Coins.tga") and not texture("Envelope.tga"))
 advance(3.75)
-local coins = assert(texture("Coins.tga"))
-assert(coins.parent.point[4] == 500 and coins.parent.point[5] == 300)
+assert(texture("Envelope.tga").parent.point[4] ~= 500)
 advance(0.6)
-expect("Post vom Auktionshaus erhalten. (1×)")
+expect("Post von der Auktion erhalten.")
 assert(texture("Envelope.tga"))
 advance(3.75)
 local flying = assert(texture("Envelope.tga"))
 assert(flying.parent.point[4] ~= 500)
 advance(1)
-assert(#sounds == 2 and not textObject("Post vom Auktionshaus"))
+assert(#sounds == 2 and not textObject("Post von der Auktion"))
 badge("1")
 
 start()
@@ -311,7 +305,7 @@ local spoof = { sender = AUCTION_HOUSE, subject = returned.subject, reply = true
 mailbox({ old }, 1)
 assert(#sounds == 0)
 mailbox({ sold, old }, 2)
-expect("Post vom Auktionshaus")
+expect("Post von der Auktion")
 mailbox({ old, returned, sold }, 3)
 advance(4.3)
 expect("eine Rückerstattung")
@@ -481,7 +475,7 @@ mailbox({}, 0)
 inbox = { { sender = AUCTION_HOUSE, subject = "Auktion erfolgreich" } }
 total = 1
 advance(0.3)
-expect("Post vom Auktionshaus erhalten. (1×)")
+expect("Post von der Auktion erhalten.")
 badge("1")
 fire("MAIL_INBOX_UPDATE")
 advance(4.5)
@@ -512,7 +506,7 @@ expect("Dickes Leder“ verkauft (2×)")
 advance(4.2)
 expect("Wollstoff“ verkauft (1×)")
 advance(4.3)
-expect("Wollstoff“ gekauft (55×)")
+expect("Du hast Post von der Auktion erhalten.")
 advance(10)
 assert(table.concat(sounds, ",") == "Ding.ogg,Sale.ogg,Sale.ogg,Sale.ogg,Ding.ogg")
 
@@ -535,11 +529,11 @@ advance(9)
 assert(table.concat(sounds, ",") == "Expired.ogg,Expired.ogg")
 
 for command, expected in pairs({
-    ["test kauf"] = "gekauft (1×)",
+    ["test kauf"] = "Du hast Post von der Auktion erhalten.",
     ["test verkauf"] = "verkauft (1×)",
     ["test abgelaufen"] = "abgelaufen (1×)",
     ["test abbruch"] = "eine Rückerstattung",
-    ["test auktion"] = "gekauft (1×)",
+    ["test auktion"] = "Du hast Post von der Auktion erhalten.",
     ["test zusammenfassung"] = "Nekrot erhalten. (1×)",
 }) do
     start()
