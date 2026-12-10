@@ -326,7 +326,7 @@ MinimapCluster.IndicatorFrame.MailFrame:Hide()
 advance(0.05)
 badge("99+")
 assert(texture("MailBadge.tga").parent.point[2] ~= MinimapCluster.IndicatorFrame.MailFrame)
-assert(texture("Envelope.tga"))
+assert(not texture("Envelope.tga"))
 
 -- New mail immediately after a zone change or closing the inbox is still shown.
 start(nil, { total = 3 }, { "Nekrot" })
@@ -444,7 +444,7 @@ MailFrame = nil
 start({ combatSummary = true, hideExpired = true }, { total = 98 })
 badge("98")
 assert(PostDingSettings.combatSummary and PostDingSettings.hideExpired)
-assert(texture("Envelope.tga"))
+assert(not texture("Envelope.tga"))
 fire("PLAYER_REGEN_DISABLED")
 auction("AuctionSold", "Dickes Leder", 1)
 auction("AuctionExpired", "Dickes Leder", 2)

@@ -139,16 +139,14 @@ local function MailIcon()
     return (indicator and indicator.MailFrame) or MiniMapMailFrame
 end
 
-local badge, badgeText, badgeParent, fallbackMailIcon
+local badge, badgeText, badgeParent, fallbackBadgeAnchor
 local mailboxCount, badgePreview
 local inboxRevision, estimatedArrivals = 0, 0
 local hookedMailIcons = {}
 
 local function Destination()
     local icon = MailIcon()
-    local destination = icon and icon:IsVisible() and icon
-        or fallbackMailIcon and fallbackMailIcon:IsVisible() and fallbackMailIcon
-        or Minimap
+    local destination = icon and (icon.MailIcon or icon) or fallbackBadgeAnchor or Minimap
     if destination then
         local x, y = Centre(destination)
         if x and y then return x, y end
@@ -181,15 +179,10 @@ local function UpdateBadge()
         icon:HookScript("OnHide", UpdateAfterLayout)
     end
     if not badge then
-        fallbackMailIcon = CreateFrame("Frame", nil, root)
-        fallbackMailIcon:SetFrameStrata("DIALOG")
-        fallbackMailIcon:SetSize(26, 26)
-        fallbackMailIcon:SetPoint("TOPRIGHT", Minimap, "TOPRIGHT", -5, -12)
-        fallbackMailIcon:EnableMouse(false)
-        local envelope = fallbackMailIcon:CreateTexture(nil, "ARTWORK")
-        envelope:SetAllPoints()
-        envelope:SetTexture(envelopeTexture)
-        fallbackMailIcon:Hide()
+        fallbackBadgeAnchor = CreateFrame("Frame", nil, root)
+        fallbackBadgeAnchor:SetSize(26, 26)
+        fallbackBadgeAnchor:SetPoint("TOPRIGHT", Minimap, "TOPRIGHT", -5, -12)
+        fallbackBadgeAnchor:EnableMouse(false)
 
         badge = CreateFrame("Frame", nil, root)
         badge:SetFrameStrata("TOOLTIP")
@@ -215,13 +208,11 @@ local function UpdateBadge()
         badge:SetScript("OnUpdate", nil)
         badge:SetScale(1)
         badge:Hide()
-        fallbackMailIcon:Hide()
         return
     end
     local nativeVisible = icon and icon:IsVisible()
-    fallbackMailIcon:SetShown(not nativeVisible)
     local nativeTexture = icon and icon.MailIcon
-    local anchor = nativeVisible and (nativeTexture or icon) or fallbackMailIcon
+    local anchor = nativeVisible and (nativeTexture or icon) or fallbackBadgeAnchor
     if anchor ~= badgeParent then
         badgeParent = anchor
         badge:ClearAllPoints()
