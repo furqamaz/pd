@@ -323,9 +323,25 @@ advance(3.75)
 local indicator = assert(texture("Envelope.tga"))
 assert(indicator.parent.point[4] ~= 500)
 advance(0.6)
-badge("2")
+badge("3")
 assert(texture("MailBadge.tga").parent.scripts.OnUpdate)
 assert(PostDingMailbox.total == 2 and #sounds == 1)
+
+-- Three separately confirmed cancellations can share one pending-mail signal.
+start(nil, { total = 0 })
+for id = 21, 23 do
+    C_AuctionHouse.CancelAuction(id)
+    fire("AUCTION_CANCELED", id)
+end
+expect("Rücksendung: Auktion abgebrochen (3×)")
+unread, senders = true, { AUCTION_HOUSE }
+fire("UPDATE_PENDING_MAIL")
+advance(4.3)
+badge("3")
+assert(#sounds == 3 and PostDingMailbox.total == 0)
+fire("MAIL_SHOW")
+mailbox({}, 3)
+badge("3")
 
 start(nil, nil, { AUCTION_HOUSE })
 fire("UPDATE_PENDING_MAIL")

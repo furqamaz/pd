@@ -2,7 +2,7 @@
 ## Title: PostDing
 ## Notes: Hinweise fuer neue Post und Auktionsverkaeufe.
 ## Author: Faruk Furkan Yilmaz
-## Version: 1.6.22
+## Version: 1.6.23
 ## SavedVariables: PostDingSettings
 ## SavedVariablesPerCharacter: PostDingMailbox
 
