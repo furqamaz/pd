@@ -121,7 +121,8 @@ local age, intro, pulse = 0, 0, 0
 local originX, originY, targetX, targetY
 local current, count, isSummary
 local live = {}
-local deferred = { combat = {}, instance = {} }
+local deferred = { combat = {}, instance = {}, login = {} }
+local collectLoginSummary = false
 local summaries = {}
 local Advance
 
@@ -147,6 +148,7 @@ local badge, badgeText, badgeParent, fallbackBadgeAnchor
 local mailboxCount, badgePreview
 local inboxRevision, estimatedArrivals = 0, 0
 local pendingPurchaseMail, purchaseMailDeadline = 0, 0
+local seenSinceSnapshot = {}
 local hookedMailIcons = {}
 
 local function Destination()
@@ -394,7 +396,7 @@ local function Deliver(kind, name, icon, key, closedMailboxArrival)
         inboxRevision = closedMailboxArrival and inboxRevision or nil,
         arrivals = closedMailboxArrival and 1 or 0,
     }
-    local scope = SummaryScope()
+    local scope = collectLoginSummary and "login" or SummaryScope()
     if scope then
         Append(deferred[scope], entry, true)
     elseif Muted("Popup") then
@@ -432,6 +434,23 @@ local function ReleaseSummary(scope)
         end
     end
     deferred[scope] = {}
+end
+
+local function SaveUnplayedSummary()
+    local pending = {}
+    local function Save(entry)
+        if entry.remaining > 0 and Enabled(entry.kind) then
+            Append(pending, {
+                kind = entry.kind, name = entry.name, icon = entry.icon,
+                key = entry.key, remaining = entry.remaining,
+            }, true)
+        end
+    end
+    if current then Save(current) end
+    for _, queue in ipairs({ summaries, deferred.login, deferred.combat, deferred.instance, live }) do
+        for _, entry in ipairs(queue) do Save(entry) end
+    end
+    PostDingMailbox.pendingSummary = pending
 end
 
 local function UpdateVisibility()
@@ -506,6 +525,10 @@ local function IsAuctionReturn(sender, subject, canReply)
 end
 
 local function AddMail(sender, invoice, subject, canReply, closedMailboxArrival)
+    if closedMailboxArrival then
+        local key = IsAuctionHouse(sender) and "auction" or sender or ""
+        seenSinceSnapshot[key] = (seenSinceSnapshot[key] or 0) + 1
+    end
     if IsAuctionReturn(sender, subject, canReply) then
         Deliver("cancelled")
     elseif invoice == "buyer" or invoice == "seller" or (not canReply and IsAuctionHouse(sender)) then
@@ -554,8 +577,16 @@ local function AuctionItem(item, knownID)
     return name, icon, id and tostring(id) or name
 end
 
-local function AddAuction(kind, item, knownID)
+local function SaleSnapshotKey(name)
+    return "sale:" .. (name or "")
+end
+
+local function AddAuction(kind, item, knownID, reportedSale)
     local name, icon, identity = AuctionItem(item, knownID)
+    if reportedSale and Enabled(kind) then
+        local key = SaleSnapshotKey(name)
+        seenSinceSnapshot[key] = (seenSinceSnapshot[key] or 0) + 1
+    end
     Deliver(kind, name, kind ~= "expired" and icon or nil, identity)
 end
 
@@ -584,13 +615,14 @@ end
 local function InboxHeaders(loaded)
     local headers, counts = {}, {}
     for index = 1, loaded do
-        local _, _, sender, subject, _, _, _, _, _, _, _, canReply = GetInboxHeaderInfo(index)
+        local _, _, sender, subject, _, _, _, _, wasRead, _, _, canReply = GetInboxHeaderInfo(index)
         if sender or subject then
             local key = table.concat({ sender or "", subject or "", tostring(canReply == true) }, "\031")
             headers[#headers + 1] = {
-                sender = sender, subject = subject, canReply = canReply,
-                invoice = GetInboxInvoiceInfo(index), key = key,
+                sender = sender, subject = subject, canReply = canReply, wasRead = wasRead,
+                key = key,
             }
+            headers[#headers].invoice, headers[#headers].itemName = GetInboxInvoiceInfo(index)
             counts[key] = (counts[key] or 0) + 1
         end
     end
@@ -600,7 +632,7 @@ end
 local watcher = CreateFrame("Frame")
 for _, event in ipairs({
     "ADDON_LOADED", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED",
-    "PLAYER_ENTERING_WORLD", "UPDATE_PENDING_MAIL",
+    "PLAYER_ENTERING_WORLD", "PLAYER_LOGOUT", "UPDATE_PENDING_MAIL",
     "MAIL_SHOW", "MAIL_CLOSED", "MAIL_INBOX_UPDATE",
     "PLAYER_INTERACTION_MANAGER_FRAME_SHOW", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE",
     "AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION", "AUCTION_HOUSE_SHOW_NOTIFICATION",
@@ -615,6 +647,7 @@ local sampledVisibleInbox = false
 local hadNew, lastSenders, awaitingSender
 local recentAuctions = {}
 local pendingMailRetry
+local loginInboxSnapshot, firstLoginSnapshot
 
 local function IsValidMailCount(value)
     return type(value) == "number" and value >= 0 and value < math.huge and value % 1 == 0
@@ -649,7 +682,32 @@ local function ObserveInbox(confirmedUpdate)
     if not confirmedUpdate and total == lastTotal and loaded == lastLoaded then return end
 
     local headers, counts = InboxHeaders(loaded)
-    if lastTotal and total > lastTotal then
+    local buildLoginSummary = loginInboxSnapshot and #headers == total
+    if buildLoginSummary then
+        collectLoginSummary = true
+        for _, header in ipairs(headers) do
+            local known = loginInboxSnapshot[header.key] or 0
+            local senderKey = header.invoice == "seller" and SaleSnapshotKey(header.itemName)
+                or (IsAuctionHouse(header.sender) and "auction" or header.sender or "")
+            local announced = seenSinceSnapshot[senderKey] or 0
+            if known > 0 then
+                loginInboxSnapshot[header.key] = known - 1
+            elseif firstLoginSnapshot and header.wasRead ~= false then
+                -- With no earlier snapshot, use only explicitly unread mail.
+            elseif announced > 0 then
+                seenSinceSnapshot[senderKey] = announced - 1
+            elseif header.invoice == "seller" then
+                AddAuction("sale", header.itemName)
+            else
+                AddMail(header.sender, header.invoice, header.subject, header.canReply)
+            end
+        end
+        collectLoginSummary = false
+        loginInboxSnapshot, firstLoginSnapshot = nil, nil
+        ReleaseSummary("login")
+        Advance()
+    end
+    if not buildLoginSummary and lastTotal and total > lastTotal then
         local remaining = total - lastTotal
         for _, header in ipairs(lastHeaders.complete and headers or {}) do
             local old = lastHeaders[header.key] or 0
@@ -663,6 +721,11 @@ local function ObserveInbox(confirmedUpdate)
         for _ = 1, remaining do AddMail() end
     end
     counts.complete = #headers == total
+    if counts.complete then
+        PostDingMailbox.inboxSnapshot = counts
+        seenSinceSnapshot = {}
+        PostDingMailbox.seenSinceSnapshot = seenSinceSnapshot
+    end
     lastTotal, lastLoaded, lastHeaders = total, loaded, counts
 end
 
@@ -748,15 +811,21 @@ watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
         if IsValidMailCount(saved) then
             mailboxCount = saved
         end
+        seenSinceSnapshot = PostDingMailbox.seenSinceSnapshot or {}
+        PostDingMailbox.seenSinceSnapshot = seenSinceSnapshot
+        deferred.login = PostDingMailbox.pendingSummary or {}
+        PostDingMailbox.pendingSummary = nil
         watcher:UnregisterEvent("ADDON_LOADED")
         RegisterOptions(function()
-            for _, queue in ipairs({ live, summaries, deferred.combat, deferred.instance }) do
+            for _, queue in ipairs({ live, summaries, deferred.combat, deferred.instance, deferred.login }) do
                 for index = #queue, 1, -1 do
                     if not Enabled(queue[index].kind) then table.remove(queue, index) end
                 end
             end
             UpdateVisibility()
         end)
+    elseif event == "PLAYER_LOGOUT" then
+        SaveUnplayedSummary()
     elseif event == "PLAYER_REGEN_DISABLED" then
         inCombat = true
         UpdateVisibility()
@@ -789,12 +858,22 @@ watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
             if kind == "purchase" then
                 AnnouncePurchase("formatted", item)
             else
-                AddAuction(kind, item, ownedItems[auctionID] or previousOwnedItems[auctionID])
+                AddAuction(kind, item, ownedItems[auctionID] or previousOwnedItems[auctionID], kind == "sale")
             end
         end
     elseif event == "PLAYER_ENTERING_WORLD" then
         pendingCancellation = {}
         if not lastSenders then
+            if notification == true then
+                local saved = PostDingMailbox.inboxSnapshot
+                if saved and saved.complete then
+                    loginInboxSnapshot = saved
+                else
+                    loginInboxSnapshot = {}
+                    firstLoginSnapshot = mailboxCount ~= 0
+                end
+            end
+            ReleaseSummary("login")
             local hasNew, _, senders = MailSignal()
             hadNew, lastSenders = hasNew, senders
         end

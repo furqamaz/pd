@@ -66,9 +66,9 @@ function GetLatestThreeSenders() return senders[1], senders[2], senders[3] end
 function GetInboxNumItems() return #inbox, total end
 function GetInboxHeaderInfo(index)
     local mail = inbox[index]
-    return nil, nil, mail.sender, mail.subject, nil, nil, nil, nil, nil, nil, nil, mail.reply
+    return nil, nil, mail.sender, mail.subject, nil, nil, nil, nil, mail.wasRead, nil, nil, mail.reply
 end
-function GetInboxInvoiceInfo(index) return inbox[index].invoice end
+function GetInboxInvoiceInfo(index) return inbox[index].invoice, inbox[index].itemName end
 function PlaySoundFile(path, channel)
     assert(channel == "Master")
     sounds[#sounds + 1] = path:match("[^\\]+$")
@@ -156,7 +156,7 @@ function hooksecurefunc(object, method, callback)
     end
 end
 
-local function start(savedOptions, savedMailbox, oldSenders)
+local function start(savedOptions, savedMailbox, oldSenders, initialLogin)
     frames, timers, sounds, settings = {}, {}, {}, {}
     time, activity, combat, opened = 0, "none", false, nil
     unread, senders, inbox, total = oldSenders ~= nil, oldSenders or {}, {}, nil
@@ -170,7 +170,7 @@ local function start(savedOptions, savedMailbox, oldSenders)
     }
     dofile("PostDing/PostDing.lua")
     fire("ADDON_LOADED", "PostDing")
-    fire("PLAYER_ENTERING_WORLD")
+    fire("PLAYER_ENTERING_WORLD", initialLogin)
     advance(1.1)
 end
 
@@ -556,6 +556,51 @@ expect("abgelaufen (2×)")
 assert(texture("Hourglass.tga"))
 advance(9)
 assert(table.concat(sounds, ",") == "Expired.ogg,Expired.ogg")
+
+-- Unplayed notifications survive logout and replay as a grouped summary.
+start({ combatSummary = true }, { total = 5 })
+fire("PLAYER_REGEN_DISABLED")
+for index = 1, 3 do auction("AuctionSold", "Dickes Leder", 100 + index) end
+unread, senders = true, { "Nekrot", "Andere", "Nekrot" }
+fire("UPDATE_PENDING_MAIL")
+assert(#sounds == 0)
+fire("PLAYER_LOGOUT")
+local savedSummary = PostDingMailbox
+start(nil, savedSummary, { "Nekrot" }, true)
+badge("5")
+expect("Zusammenfassung")
+expect("Nekrot erhalten. (1×)")
+advance(4.3)
+expect("Dickes Leder“ verkauft")
+advance(1.5)
+expect("Dickes Leder“ verkauft (3×)")
+assert(PostDingMailbox.pendingSummary == nil)
+
+-- Unread offline mail is grouped by sender, and seller invoices by item.
+start(nil, { total = 0 }, nil, true)
+fire("MAIL_SHOW")
+local offlineMail = {}
+for index = 1, 5 do
+    offlineMail[#offlineMail + 1] = { sender = "Nekrot", subject = "Brief " .. index, wasRead = false }
+end
+for index = 1, 3 do
+    offlineMail[#offlineMail + 1] = { sender = "Andere", subject = "Brief " .. index, wasRead = false }
+    offlineMail[#offlineMail + 1] = { sender = AUCTION_HOUSE, subject = "Verkauf " .. index,
+        invoice = "seller", itemName = "Wollstoff", wasRead = false }
+end
+mailbox(offlineMail, 11)
+badge("11")
+expect("Zusammenfassung")
+advance(2.8)
+expect("Nekrot erhalten. (5×)")
+advance(4.2)
+advance(1.4)
+expect("Andere erhalten. (3×)")
+advance(4.3)
+advance(1.4)
+expect("Wollstoff“ verkauft (3×)")
+advance(5)
+assert(#sounds == 11)
 
 for command, expected in pairs({
     ["test kauf"] = "Du hast Post von der Auktion erhalten.",
