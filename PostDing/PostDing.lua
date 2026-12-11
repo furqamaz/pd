@@ -1023,8 +1023,7 @@ watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
             if kind == "purchase" then
                 C_Timer.After(0.18, function() AnnouncePurchase("formatted", item) end)
             else
-                local sendsMail = kind == "expired" or kind == "sale"
-                local pendingArrival = sendsMail and Enabled(kind) and ExpectAuctionDelivery(kind)
+                local pendingArrival = kind == "expired" and Enabled(kind) and ExpectAuctionDelivery(kind)
                 AddAuction(kind, item, ownedItems[auctionID] or previousOwnedItems[auctionID], pendingArrival)
             end
         end

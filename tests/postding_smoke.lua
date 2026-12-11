@@ -733,8 +733,28 @@ fire("AUCTION_HOUSE_SHOW_NOTIFICATION", Enum.AuctionHouseNotification.AuctionSol
 auction("AuctionSold", "Wollstoff", 302)
 expect("Wollstoff“ verkauft (1×)")
 advance(6)
-badge("1")
+badge(nil)
 assert(#sounds == 1 and not textObject("Rücksendung"))
+
+-- A sale shows its own notice. Revenue mail can come later.
+start(nil, { total = 2 })
+auction("AuctionSold", "Wollstoff", 304)
+expect("Wollstoff“ verkauft (1×)")
+assert(texture("Coins.tga") and not texture("Envelope.tga"))
+advance(3.75)
+assert(not texture("Envelope.tga"))
+advance(2)
+badge("2")
+assert(#sounds == 1)
+unread, senders = true, { AUCTION_HOUSE }
+fire("UPDATE_PENDING_MAIL")
+advance(0.4)
+expect("Du hast Post von der Auktion erhalten.")
+assert(texture("Envelope.tga"))
+badge("2")
+advance(4.3)
+badge("3")
+assert(#sounds == 2)
 
 -- A confirmed buyer invoice can precede the auction notification while the inbox is open.
 start(nil, { total = 0 })
