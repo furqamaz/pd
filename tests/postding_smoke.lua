@@ -73,7 +73,7 @@ function GetInboxHeaderInfo(index)
     local mail = inbox[index]
     return nil, nil, mail.sender, mail.subject, nil, nil, nil, nil, nil, nil, nil, mail.reply
 end
-function GetInboxInvoiceInfo(index) return inbox[index].invoice end
+function GetInboxInvoiceInfo(index) return inbox[index].invoice, inbox[index].itemName end
 function PlaySoundFile(path, channel)
     assert(channel == "Master")
     sounds[#sounds + 1] = path:match("[^\\]+$")
@@ -736,24 +736,39 @@ advance(6)
 badge(nil)
 assert(#sounds == 1 and not textObject("Rücksendung"))
 
--- A sale shows its own notice. Revenue mail can come later.
-start(nil, { total = 2 })
+-- A sale and the pending-funds signal produce only the sale popup.
+start(nil, { total = 0 })
+unread, senders = true, { AUCTION_HOUSE }
+fire("UPDATE_PENDING_MAIL")
 auction("AuctionSold", "Wollstoff", 304)
 expect("Wollstoff“ verkauft (1×)")
 assert(texture("Coins.tga") and not texture("Envelope.tga"))
 advance(3.75)
 assert(not texture("Envelope.tga"))
 advance(2)
-badge("2")
+badge(nil)
 assert(#sounds == 1)
-unread, senders = true, { AUCTION_HOUSE }
-fire("UPDATE_PENDING_MAIL")
+
+-- While the inbox is open, a pending invoice is silent. Its replacement
+-- with the payment displays a letter exactly once, even at the same total.
+start(nil, { total = 0 })
+fire("MAIL_SHOW")
+mailbox({}, 0)
+auction("AuctionSold", "Wollstoff", 305)
+local pending = { sender = AUCTION_HOUSE, subject = "Verkauft: Wollstoff",
+    invoice = "seller_temp_invoice", itemName = "Wollstoff" }
+mailbox({ pending }, 1)
+advance(5)
+assert(#sounds == 1 and not texture("Envelope.tga"))
+local payment = { sender = AUCTION_HOUSE, subject = pending.subject,
+    invoice = "seller", itemName = "Wollstoff" }
+mailbox({ payment }, 1)
 advance(0.4)
 expect("Du hast Post von der Auktion erhalten.")
 assert(texture("Envelope.tga"))
-badge("2")
-advance(4.3)
-badge("3")
+mailbox({ payment }, 1)
+advance(4.5)
+badge("1")
 assert(#sounds == 2)
 
 -- A confirmed buyer invoice can precede the auction notification while the inbox is open.

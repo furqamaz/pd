@@ -675,6 +675,7 @@ local function ObserveAuctionMailSignal(kind, closedMailboxArrival)
         if closedMailboxArrival and revision ~= inboxRevision then return end
         local index = PendingAuctionDelivery(kind)
         local delivery = index and table.remove(expectedAuctionMail, index)
+        if delivery and delivery.kind == "pendingSale" then return end
         if not delivery or (closedMailboxArrival and delivery.revision ~= revision) then
             Deliver(kind == "removed" and "cancelled" or "auction", nil, nil, nil, closedMailboxArrival)
         end
@@ -682,7 +683,10 @@ local function ObserveAuctionMailSignal(kind, closedMailboxArrival)
 end
 
 local function AddMail(sender, invoice, subject, canReply, closedMailboxArrival)
-    if IsAuctionReturn(sender, subject, canReply) then
+    if invoice == "seller_temp_invoice" then
+        local index = PendingAuctionDelivery("pendingSale")
+        if index then table.remove(expectedAuctionMail, index) end
+    elseif IsAuctionReturn(sender, subject, canReply) then
         ObserveAuctionMailSignal("removed", closedMailboxArrival)
     elseif invoice == "buyer" or invoice == "seller" or (not canReply and IsAuctionHouse(sender)) then
         local kind = invoice == "buyer" and "purchase" or invoice == "seller" and "sale" or nil
@@ -777,16 +781,21 @@ end
 -- Headers have no stable mail ID. Compare sender/subject multiplicity so a
 -- reorder, read or attachment change cannot turn an old letter into new mail.
 local function InboxHeaders(loaded)
-    local headers, counts = {}, {}
+    local headers, counts = {}, { pendingSales = {} }
     for index = 1, loaded do
         local _, _, sender, subject, _, _, _, _, _, _, _, canReply = GetInboxHeaderInfo(index)
         if sender or subject then
-            local key = table.concat({ sender or "", subject or "", tostring(canReply == true) }, "\031")
+            local invoice, itemName = GetInboxInvoiceInfo(index)
+            local key = table.concat({ sender or "", subject or "", tostring(canReply == true),
+                invoice or "" }, "\031")
             headers[#headers + 1] = {
                 sender = sender, subject = subject, canReply = canReply,
-                invoice = GetInboxInvoiceInfo(index), key = key,
+                invoice = invoice, itemName = itemName, key = key,
             }
             counts[key] = (counts[key] or 0) + 1
+            if invoice == "seller_temp_invoice" and itemName then
+                counts.pendingSales[itemName] = (counts.pendingSales[itemName] or 0) + 1
+            end
         end
     end
     return headers, counts
@@ -846,12 +855,21 @@ local function ObserveInbox(confirmedUpdate)
     if not confirmedUpdate and total == lastTotal and loaded == lastLoaded then return end
 
     local headers, counts = InboxHeaders(loaded)
-    if lastTotal and total > lastTotal then
-        local remaining = total - lastTotal
+    if lastTotal then
+        local remaining = math.max(0, total - lastTotal)
+        local replacedInvoices = {}
+        for itemName, previousCount in pairs(lastHeaders.pendingSales or {}) do
+            replacedInvoices[itemName] = math.max(0, previousCount - (counts.pendingSales[itemName] or 0))
+        end
         for _, header in ipairs(lastHeaders.complete and headers or {}) do
             local old = lastHeaders[header.key] or 0
+            local replacements = replacedInvoices[header.itemName] or 0
             if old > 0 then
                 lastHeaders[header.key] = old - 1
+            elseif header.invoice == "seller" and replacements > 0 then
+                -- A payment may replace its temporary invoice without growing the inbox.
+                replacedInvoices[header.itemName] = replacements - 1
+                AddMail(header.sender, header.invoice, header.subject, header.canReply)
             elseif remaining > 0 then
                 AddMail(header.sender, header.invoice, header.subject, header.canReply)
                 remaining = remaining - 1
@@ -894,15 +912,19 @@ local function ObservePendingMail(fromEvent, allowUnknown)
     end
 end
 
-local function ExpectAuctionDelivery(kind)
-    if Muted("Popup") and not SummaryScope() then return false end
-    local closedMailbox = not inboxOpen and not IsMailFrameVisible()
+local function RememberAuctionMail(kind, revision)
     PendingAuctionDelivery()
     expectedAuctionMail[#expectedAuctionMail + 1] = {
         kind = kind,
         expires = GetTime() + 120,
-        revision = closedMailbox and inboxRevision or nil,
+        revision = revision,
     }
+end
+
+local function ExpectAuctionDelivery(kind)
+    if Muted("Popup") and not SummaryScope() then return false end
+    local closedMailbox = not inboxOpen and not IsMailFrameVisible()
+    RememberAuctionMail(kind, closedMailbox and inboxRevision or nil)
     return closedMailbox
 end
 
@@ -1023,6 +1045,7 @@ watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
             if kind == "purchase" then
                 C_Timer.After(0.18, function() AnnouncePurchase("formatted", item) end)
             else
+                if kind == "sale" then RememberAuctionMail("pendingSale") end
                 local pendingArrival = kind == "expired" and Enabled(kind) and ExpectAuctionDelivery(kind)
                 AddAuction(kind, item, ownedItems[auctionID] or previousOwnedItems[auctionID], pendingArrival)
             end
