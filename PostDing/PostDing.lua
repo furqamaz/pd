@@ -59,7 +59,7 @@ local function RegisterOptions(onChanged)
         Checkbox(key .. "Sound", L("Töne stummschalten", "Mute sounds"))
     end
 
-    local function Dropdown(key, name, default, labels, suffix)
+    local function Dropdown(key, name, default, labels, suffix, tooltip)
         if not labels[options[key]] then options[key] = default end
         local setting = Settings.RegisterAddOnSetting(category, "PostDing_" .. key,
             key, options, Settings.VarType.Number, name, default)
@@ -68,11 +68,13 @@ local function RegisterOptions(onChanged)
             local choices = Settings.CreateControlTextContainer()
             for value, label in ipairs(labels) do choices:Add(value, tostring(label) .. (suffix or "")) end
             return choices:GetData()
-        end)
+        end, tooltip)
     end
 
     Section(L("Pop-up-Anzeige", "Pop-up display"))
-    Dropdown("popupLimit", L("Pop-ups pro Folge", "Pop-ups per sequence"), 4, { "1", "2", "3", "4" })
+    Dropdown("popupLimit", L("Pop-ups pro Folge", "Pop-ups per sequence"), 4, { "1", "2", "3", "4" }, nil,
+        L("Nach dieser Anzahl folgt eine kurze Pause. Weitere Meldungen bleiben in der Warteschlange.",
+            "A short pause follows this many pop-ups. Further notifications stay queued."))
     Dropdown("popupAnimation", L("Animation", "Animation"), 1,
         { L("Nach oben gleiten", "Slide up"), L("Nur überblenden", "Fade only") })
 
@@ -81,8 +83,12 @@ local function RegisterOptions(onChanged)
     Dropdown("popupSymbolScale", L("Größe der Pop-up-Symbole", "Pop-up symbol size"), 2, symbolScales, "%")
 
     Dropdown("popupInterval", L("Abstand bei aufeinanderfolgenden Pop-ups", "Interval between queued pop-ups"), 1,
-        { "0.3", "0.5", "0.75", "1", "1.5", "2", "3.4" }, " s")
-    Checkbox("disableFlight", L("Brief-Fluganimation ausschalten", "Disable envelope flight"))
+        { L("0,3", "0.3"), L("0,5", "0.5"), L("0,75", "0.75"), "1", L("1,5", "1.5"), "2", L("3,4", "3.4") }, " s",
+        L("Gilt, wenn mehrere Meldungen warten. Einzelne Meldungen bleiben länger lesbar.",
+            "Applies when several notifications are queued. Single notifications stay visible longer."))
+    Checkbox("disableFlight", L("Brief-Fluganimation ausschalten", "Disable envelope flight"),
+        L("Der Zähler springt ohne Umschlagflug. Beim Öffnen des Postfachs übernimmt PostDing die Zahl von WoW.",
+            "The count updates without a flying envelope. Opening the mailbox syncs the count with WoW."))
 
     ActivityCheckboxes("party", L("Dungeons", "Dungeons"))
     ActivityCheckboxes("raid", L("Schlachtzüge", "Raids"))
@@ -184,7 +190,7 @@ end
 local badge, badgeText, badgeParent, fallbackBadgeAnchor
 local mailboxCount, badgePreview
 local inboxRevision, estimatedArrivals = 0, 0
-local pendingAuctionMail, auctionMailDeadline = 0, 0
+local expectedAuctionMail = {}
 local hookedMailIcons = {}
 
 local function Destination()
@@ -378,7 +384,7 @@ local function Draw()
     copy:SetPoint("TOP", driver, "CENTER", 0, -(fullIconSize / 2 + 6) + offset)
     local x, y = originX, originY
     if not targetX then y = y + offset end
-    if targetX then
+    if targetX and not options.disableFlight then
         x = x + (targetX - x) * flight - 32 * arc
         y = y + (targetY - y) * flight + 46 * arc
     end
@@ -409,7 +415,7 @@ local function Enabled(kind)
 end
 
 local function Sound(kind)
-    if Enabled(kind) and not Muted("Sound") then
+    if not leavingWorld and not loadingScreen and Enabled(kind) and not Muted("Sound") then
         PlaySoundFile(asset .. sounds[kind], "Master")
     end
 end
@@ -493,8 +499,7 @@ end
 
 Advance = function()
     if current or sequencePause or leavingWorld or loadingScreen or SummaryScope() or Muted("Popup") then return end
-    if waitForStep and #summaries > 0 then return end
-    local queue = #summaries > 0 and summaries or live
+    local queue = not waitForStep and #summaries > 0 and summaries or live
     while #queue > 0 do
         local entry = table.remove(queue, 1)
         if Enabled(entry.kind) then
@@ -527,13 +532,9 @@ local function UpdateVisibility()
     local blocked = leavingWorld or loadingScreen or Muted("Popup") or SummaryScope()
         or (isSummary and waitForStep)
     if current then
-        if blocked and not isSummary then
-            ClosePopup()
-        else
-            driver:SetShown(not blocked)
-            letter:SetShown(not blocked)
-            copy:SetShown(not blocked)
-        end
+        driver:SetShown(not blocked)
+        letter:SetShown(not blocked)
+        copy:SetShown(not blocked)
     end
     Advance()
 end
@@ -541,6 +542,7 @@ end
 local function CompleteDelivery(entry)
     if entry.inboxRevision == inboxRevision then
         estimatedArrivals = estimatedArrivals + entry.arrivals
+        entry.inboxRevision = nil
         UpdateBadge()
     end
     if not options.disableFlight then PulseBadge() end
@@ -560,18 +562,19 @@ local function LaunchEnvelope(entry)
     local destinationX, destinationY = Destination()
     local startSize = 150 * (symbolScales[options.popupSymbolScale] or 100) / 100
     local elapsed = 0
+    local summaryFlight = isSummary
     frame:SetPoint("CENTER", root, "BOTTOMLEFT", x, y)
     frame:SetSize(startSize, startSize)
     frame:SetAlpha(1)
     frame.envelope:SetRotation(0)
     frame:Show()
     frame:SetScript("OnUpdate", function(self, delta)
-        if leavingWorld or loadingScreen then
+        if leavingWorld or loadingScreen or (summaryFlight and waitForStep) then
             self:SetAlpha(0)
             return
         end
         elapsed = elapsed + delta
-        if elapsed >= flightTime then
+        if elapsed >= flightTime or options.disableFlight then
             self:Hide()
             self:SetScript("OnUpdate", nil)
             availableFlights[#availableFlights + 1] = self
@@ -655,15 +658,38 @@ local function IsAuctionReturn(sender, subject, canReply)
         and (suffix == "" or subject:sub(-#suffix) == suffix)
 end
 
+local function PendingAuctionDelivery(kind)
+    local now = GetTime()
+    while expectedAuctionMail[1] and expectedAuctionMail[1].expires < now do
+        table.remove(expectedAuctionMail, 1)
+    end
+    for index, delivery in ipairs(expectedAuctionMail) do
+        if not kind or delivery.kind == kind then return index end
+    end
+end
+
+local function ObserveAuctionMailSignal(kind, closedMailboxArrival)
+    local revision = inboxRevision
+    -- The inbox and the auction house can report the same delivery in either order.
+    C_Timer.After(0.35, function()
+        if closedMailboxArrival and revision ~= inboxRevision then return end
+        local index = PendingAuctionDelivery(kind)
+        local delivery = index and table.remove(expectedAuctionMail, index)
+        if not delivery or (closedMailboxArrival and delivery.revision ~= revision) then
+            Deliver(kind == "removed" and "cancelled" or "auction", nil, nil, nil, closedMailboxArrival)
+        end
+    end)
+end
+
 local function AddMail(sender, invoice, subject, canReply, closedMailboxArrival)
     if IsAuctionReturn(sender, subject, canReply) then
-        Deliver("cancelled")
+        ObserveAuctionMailSignal("removed", closedMailboxArrival)
     elseif invoice == "buyer" or invoice == "seller" or (not canReply and IsAuctionHouse(sender)) then
-        -- A nearby closed-inbox signal can confirm an already announced purchase or return.
-        if closedMailboxArrival and pendingAuctionMail > 0 and GetTime() <= auctionMailDeadline then
-            pendingAuctionMail = pendingAuctionMail - 1
+        local kind = invoice == "buyer" and "purchase" or invoice == "seller" and "sale" or nil
+        if closedMailboxArrival or kind or PendingAuctionDelivery() then
+            ObserveAuctionMailSignal(kind, closedMailboxArrival)
         else
-            Deliver("auction", nil, nil, nil, closedMailboxArrival)
+            Deliver("auction")
         end
     else
         Deliver("mail", sender, nil, nil, closedMailboxArrival)
@@ -715,7 +741,7 @@ local function MailSignal()
     return HasNewMail(), first, { first, second, third }
 end
 
-local function NotifyPendingMail(senders, previous)
+local function NotifyPendingMail(senders, previous, allowReorder)
     local counts = {}
     local foundNewSender = false
     for _, name in ipairs(previous) do
@@ -744,7 +770,8 @@ local function NotifyPendingMail(senders, previous)
             return
         end
     end
-    if moved then AddMail(first, nil, nil, nil, true) end
+    if moved and allowReorder then AddMail(first, nil, nil, nil, true) end
+    return moved and not allowReorder
 end
 
 -- Headers have no stable mail ID. Compare sender/subject multiplicity so a
@@ -784,6 +811,7 @@ local lastHeaders = {}
 local sampledVisibleInbox = false
 local hadNew, lastSenders, awaitingSender
 local recentAuctions = {}
+local auctionEventOrder = {}
 local pendingMailRetry
 
 local function IsValidMailCount(value)
@@ -801,7 +829,6 @@ local function ReadInboxCount(confirmedUpdate)
     if total == 0 and not confirmedUpdate and not lastTotal and not sampledVisibleInbox then return end
 
     inboxRevision = inboxRevision + 1
-    pendingAuctionMail = 0
     if mailboxCount ~= total or badgePreview or estimatedArrivals > 0 then
         estimatedArrivals = 0
         mailboxCount = total
@@ -834,43 +861,53 @@ local function ObserveInbox(confirmedUpdate)
     end
     counts.complete = #headers == total
     lastTotal, lastLoaded, lastHeaders = total, loaded, counts
+    local hasNew, _, senders = MailSignal()
+    hadNew, lastSenders, awaitingSender = hasNew, senders, false
 end
 
-local function ObservePendingMail(afterEvent)
+local function ObservePendingMail(fromEvent, allowUnknown)
+    if leavingWorld or loadingScreen then return end
     local hasNew, sender, senders = MailSignal()
+    local waitingForReorderSignal
     if not hasNew then awaitingSender = false end
     if inboxOpen or IsMailFrameVisible() then
         awaitingSender = false
-        if hasNew and IsMailFrameVisible() and MailFrame.RefreshInbox then
+        if fromEvent and hasNew and IsMailFrameVisible() and MailFrame.RefreshInbox then
             MailFrame:RefreshInbox()
         end
     elseif lastSenders and hasNew then
         if not hadNew then
-            if not sender and (not afterEvent
-                or (pendingAuctionMail > 0 and GetTime() <= auctionMailDeadline)) then return end
+            if not sender and (not allowUnknown or PendingAuctionDelivery()) then return end
             AddMail(sender, nil, nil, nil, true)
             awaitingSender = not sender
         elseif awaitingSender and sender then
             awaitingSender = false
-            NotifyPendingMail(senders, { sender })
-        else
-            NotifyPendingMail(senders, lastSenders)
+            NotifyPendingMail(senders, { sender }, false)
+        elseif sender then
+            waitingForReorderSignal = NotifyPendingMail(senders, lastSenders, fromEvent)
         end
     end
-    hadNew, lastSenders = hasNew, senders
+    hadNew = hasNew
+    -- A temporary empty sender list while the flag remains set is incomplete data.
+    if not waitingForReorderSignal and (sender or not hasNew or not lastSenders) then
+        lastSenders = senders
+    end
 end
 
-local function ExpectAuctionDelivery()
-    if inboxOpen or IsMailFrameVisible() then return false end
-    local now = GetTime()
-    if now > auctionMailDeadline then pendingAuctionMail = 0 end
-    pendingAuctionMail = pendingAuctionMail + 1
-    auctionMailDeadline = now + 60
-    return true
+local function ExpectAuctionDelivery(kind)
+    if Muted("Popup") and not SummaryScope() then return false end
+    local closedMailbox = not inboxOpen and not IsMailFrameVisible()
+    PendingAuctionDelivery()
+    expectedAuctionMail[#expectedAuctionMail + 1] = {
+        kind = kind,
+        expires = GetTime() + 120,
+        revision = closedMailbox and inboxRevision or nil,
+    }
+    return closedMailbox
 end
 
 local function AnnounceAuctionDelivery(kind, quantity)
-    Deliver(kind, nil, nil, nil, ExpectAuctionDelivery(), quantity)
+    Deliver(kind, nil, nil, nil, ExpectAuctionDelivery(kind), quantity)
 end
 
 -- Pair the two purchase event variants only when they identify the same item.
@@ -903,7 +940,10 @@ local function SeenAuction(notification, auctionID)
     local key = notification .. ":" .. auctionID
     if recentAuctions[key] then return true end
     recentAuctions[key] = true
-    C_Timer.After(30, function() recentAuctions[key] = nil end)
+    auctionEventOrder[#auctionEventOrder + 1] = key
+    if #auctionEventOrder > 256 then
+        recentAuctions[table.remove(auctionEventOrder, 1)] = nil
+    end
     return false
 end
 
@@ -911,7 +951,11 @@ end
 local pendingCancellation = {}
 hooksecurefunc(C_AuctionHouse, "CancelAuction", function(auctionID)
     if type(auctionID) == "number" and auctionID > 0 then
-        pendingCancellation[auctionID] = GetTime() + 30
+        local request = { expires = GetTime() + 30 }
+        pendingCancellation[auctionID] = request
+        C_Timer.After(31, function()
+            if pendingCancellation[auctionID] == request then pendingCancellation[auctionID] = nil end
+        end)
     end
 end)
 
@@ -944,10 +988,15 @@ watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
     elseif event == "OWNED_AUCTIONS_UPDATED" then
         UpdateOwnedItems()
     elseif event == "AUCTION_CANCELED" then
-        local deadline = pendingCancellation[notification]
-        if deadline then
-            pendingCancellation[notification] = nil
-            if GetTime() <= deadline then AnnounceAuctionDelivery("removed") end
+        local request = pendingCancellation[notification]
+        if request and not request.confirmed and GetTime() <= request.expires then
+            request.confirmed = true
+            C_Timer.After(0.18, function()
+                if pendingCancellation[notification] == request then
+                    pendingCancellation[notification] = nil
+                    AnnounceAuctionDelivery("removed")
+                end
+            end)
         end
     elseif event == "AUCTION_HOUSE_AUCTION_CREATED" then
         Deliver("listed")
@@ -956,25 +1005,26 @@ watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
     elseif event == "AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION"
         or event == "AUCTION_HOUSE_SHOW_NOTIFICATION" then
         local types = Enum.AuctionHouseNotification
+        local formatted = event == "AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION"
         local kind
-        if notification == types.BidPlaced then
+        if notification == types.BidPlaced and not formatted then
             kind = "bid"
-        elseif notification == types.AuctionOutbid then
+        elseif formatted and notification == types.AuctionOutbid then
             kind = "outbid"
-        elseif notification == types.AuctionSold then
+        elseif formatted and notification == types.AuctionSold then
             kind = "sale"
-        elseif notification == types.AuctionExpired then
+        elseif formatted and notification == types.AuctionExpired then
             kind = "expired"
-        elseif notification == types.AuctionWon and event == "AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION" then
+        elseif formatted and notification == types.AuctionWon then
             kind = "purchase"
         end
         if kind and kind ~= "bid" and kind ~= "outbid" and auctionID then pendingCancellation[auctionID] = nil end
-        if kind and not SeenAuction(notification, auctionID) then
+        if kind and (kind == "bid" or kind == "outbid" or not SeenAuction(notification, auctionID)) then
             if kind == "purchase" then
                 C_Timer.After(0.18, function() AnnouncePurchase("formatted", item) end)
             else
                 local sendsMail = kind == "expired" or kind == "sale"
-                local pendingArrival = sendsMail and Enabled(kind) and ExpectAuctionDelivery()
+                local pendingArrival = sendsMail and Enabled(kind) and ExpectAuctionDelivery(kind)
                 AddAuction(kind, item, ownedItems[auctionID] or previousOwnedItems[auctionID], pendingArrival)
             end
         end
@@ -1026,12 +1076,12 @@ watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
     elseif event == "MAIL_INBOX_UPDATE" and (inboxOpen or IsMailFrameVisible()) then
         ObserveInbox(true)
     elseif event == "UPDATE_PENDING_MAIL" then
-        ObservePendingMail()
+        ObservePendingMail(true)
         if not pendingMailRetry then
             pendingMailRetry = true
             C_Timer.After(0.25, function()
                 pendingMailRetry = false
-                ObservePendingMail(true)
+                ObservePendingMail(false, true)
             end)
         end
         UpdateBadge()
@@ -1085,6 +1135,11 @@ SlashCmdList.POSTDING = function(command)
         AddAuction("sale", ExampleItem())
     elseif command == "test abbruch" then
         Deliver("cancelled")
+    elseif command == "test folge" then
+        AddMail(UnitName("player"))
+        AddAuction("expired", ExampleItem())
+        Deliver("purchase")
+        Deliver("removed")
     elseif command == "test abgelaufen" then
         AddAuction("expired", ExampleItem())
     elseif command == "test zusammenfassung" then
@@ -1104,6 +1159,6 @@ SlashCmdList.POSTDING = function(command)
         AddMail(AUCTION_HOUSE or L("Auktionshaus", "Auction House"))
         Deliver("cancelled")
     else
-        print("PostDing: /postding test | /postding test zaehler | /postding test kauf | /postding test verkauf | /postding test abgelaufen | /postding test abbruch | /postding test auktion | /postding test zusammenfassung")
+        print("PostDing: /postding test | /postding test zaehler | /postding test folge | /postding test kauf | /postding test verkauf | /postding test abgelaufen | /postding test abbruch | /postding test auktion | /postding test zusammenfassung")
     end
 end

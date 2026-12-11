@@ -127,7 +127,14 @@ Settings = {
         return setting
     end,
     CreateCheckbox = function() end,
-    CreateDropdown = function() end,
+    CreateControlTextContainer = function()
+        local choices = {}
+        return {
+            Add = function(_, value, label) choices[value] = label end,
+            GetData = function() return choices end,
+        }
+    end,
+    CreateDropdown = function(_, setting, options) setting.choices = options() end,
     RegisterAddOnCategory = function() end,
     OpenToCategory = function(id) opened = id end,
 }
@@ -319,6 +326,7 @@ start(nil, { total = 2 })
 C_AuctionHouse.CancelAuction(15)
 fire("AUCTION_CANCELED", 15)
 fire("AUCTION_CANCELED", 15)
+advance(0.2)
 expect("Rücksendung: Auktion abgebrochen")
 assert(texture("Envelope.tga") and not textObject("eine Rückerstattung"))
 advance(3.75)
@@ -335,6 +343,7 @@ for id = 21, 23 do
     C_AuctionHouse.CancelAuction(id)
     fire("AUCTION_CANCELED", id)
 end
+advance(0.2)
 expect("Rücksendung: Auktion abgebrochen (3×)")
 unread, senders = true, { AUCTION_HOUSE }
 fire("UPDATE_PENDING_MAIL")
@@ -601,6 +610,8 @@ start(nil, { total = 1 }, { "Nekrot", "Andere" })
 advance(30)
 senders = { "Andere", "Nekrot" }
 advance(0.3)
+assert(#sounds == 0)
+fire("UPDATE_PENDING_MAIL")
 expect("Andere erhalten. (1×)")
 advance(4.3)
 badge("2")
@@ -678,6 +689,90 @@ badge("1")
 assert(not texture("Envelope.tga"))
 advance(4.5)
 badge("1")
+
+-- A mail signal can precede both confirmations of the same purchase.
+start(nil, { total = 0 })
+unread, senders = true, { AUCTION_HOUSE }
+fire("UPDATE_PENDING_MAIL")
+advance(0.1)
+auction("AuctionWon", "|Hitem:4304|h[Dickes Leder]|h", 301)
+fire("AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION", "Dickes Leder", 14)
+expect("Post von der Auktion erhalten. (14×)")
+advance(5)
+badge("1")
+assert(#sounds == 1)
+fire("MAIL_SHOW")
+mailbox({}, 1)
+fire("MAIL_CLOSED")
+fire("UPDATE_PENDING_MAIL")
+advance(5)
+badge("1")
+assert(#sounds == 1)
+
+-- An empty sender list is sometimes temporary and must not replay old mail.
+start(nil, { total = 0 })
+unread, senders = true, { "Nekrot" }
+fire("UPDATE_PENDING_MAIL")
+advance(5)
+badge("1")
+senders = {}
+fire("UPDATE_PENDING_MAIL")
+advance(1)
+senders = { "Nekrot" }
+fire("UPDATE_PENDING_MAIL")
+advance(5)
+badge("1")
+assert(#sounds == 1)
+
+-- A formatted sale accompanied by a bare signal is a single notification.
+-- A simultaneous sale wins over a cancellation for the same auction ID.
+start()
+C_AuctionHouse.CancelAuction(302)
+fire("AUCTION_CANCELED", 302)
+fire("AUCTION_HOUSE_SHOW_NOTIFICATION", Enum.AuctionHouseNotification.AuctionSold)
+auction("AuctionSold", "Wollstoff", 302)
+expect("Wollstoff“ verkauft (1×)")
+advance(6)
+badge("1")
+assert(#sounds == 1 and not textObject("Rücksendung"))
+
+-- A confirmed buyer invoice can precede the auction notification while the inbox is open.
+start(nil, { total = 0 })
+fire("MAIL_SHOW")
+mailbox({}, 0)
+mailbox({ { sender = AUCTION_HOUSE, subject = "Gewonnen", invoice = "buyer" } }, 1)
+fire("AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION", "Dickes Leder", 14)
+advance(5)
+badge("1")
+assert(#sounds == 1)
+
+-- A retransmission of a terminal notification must not create another flight.
+start(nil, { total = 0 })
+auction("AuctionExpired", "Dickes Leder", 303)
+advance(35)
+badge("1")
+auction("AuctionExpired", "Dickes Leder", 303)
+advance(5)
+badge("1")
+assert(#sounds == 1)
+
+-- A burst longer than four remains ordered and the last entry survives the pause.
+start({ popupInterval = 1, popupLimit = 4 }, { total = 0 })
+for id = 1, 5 do auction("AuctionExpired", "Artikel " .. id, 400 + id) end
+expect("Artikel 1")
+for id = 2, 4 do
+    advance(0.31)
+    expect("Artikel " .. id)
+end
+advance(0.31)
+assert(not textObject("Artikel"))
+advance(0.66)
+expect("Artikel 5")
+advance(5.3)
+badge("5")
+assert(#sounds == 5)
+assert(settings.popupLimit.choices[4] == "4")
+assert(settings.popupInterval.choices[1] == "0,3 s")
 
 for command, expected in pairs({
     ["test kauf"] = "Du hast Post von der Auktion erhalten.",
