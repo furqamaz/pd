@@ -113,6 +113,7 @@ C_Item = {
         end
     end,
 }
+MinimalSliderWithSteppersMixin = { Label = { Right = "right" } }
 Settings = {
     VarType = { Boolean = "boolean", Number = "number" },
     RegisterVerticalLayoutCategory = function()
@@ -135,6 +136,16 @@ Settings = {
         }
     end,
     CreateDropdown = function(_, setting, options) setting.choices = options() end,
+    CreateSliderOptions = function(minimum, maximum, step)
+        return {
+            minimum = minimum, maximum = maximum, step = step,
+            SetLabelFormatter = function(self, side, callback)
+                assert(side == MinimalSliderWithSteppersMixin.Label.Right)
+                self.label = callback
+            end,
+        }
+    end,
+    CreateSlider = function(_, setting, options) setting.slider = options end,
     RegisterAddOnCategory = function() end,
     OpenToCategory = function(id) opened = id end,
 }
@@ -174,7 +185,9 @@ local function start(savedOptions, savedMailbox, oldSenders)
     time, activity, combat, opened = 0, "none", false, nil
     unread, senders, inbox, total = oldSenders ~= nil, oldSenders or {}, {}, nil
     savedOptions = savedOptions or {}
-    if not savedOptions.popupInterval then savedOptions.popupInterval = 7 end
+    if not savedOptions.popupDelayTenths and not savedOptions.popupInterval then
+        savedOptions.popupDelayTenths = 34
+    end
     PostDingSettings, PostDingMailbox = savedOptions, savedMailbox
     UIParent, Minimap, SlashCmdList = frame(), frame(), {}
     MinimapCluster = { IndicatorFrame = { MailFrame = frame(Minimap) } }
@@ -244,7 +257,7 @@ start()
 SlashCmdList.POSTDING("")
 assert(opened == 42)
 fire("AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION", "Dickes Leder", 35)
-expect("Du hast Post von der Auktion erhalten. (35×)")
+expect("Du hast Post von der Auktion erhalten.")
 assert(texture("Envelope.tga") and not texture("Coins.tga"))
 badge(nil)
 unread, senders = true, { "Auktionshaus der Horde" }
@@ -278,7 +291,7 @@ start(nil, { total = 5 })
 for _ = 1, 3 do
     fire("AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION", "Dickes Leder", 35)
 end
-expect("Du hast Post von der Auktion erhalten. (105×)")
+expect("Du hast Post von der Auktion erhalten.")
 badge("5")
 advance(4.3)
 badge("8")
@@ -296,10 +309,10 @@ auction("AuctionSold", "|Hitem:4304|h[Dickes Leder]|h", 13)
 auction("AuctionSold", "Wollstoff", 14)
 auction("AuctionSold", "Dickes Leder", 15)
 auction("AuctionSold", "Dickes Leder", 15)
-expect("„Dickes Leder“ verkauft (2×)")
+expect("„Dickes Leder“ verkauft")
 expectItemIcon(104304)
 advance(4.3)
-expect("„Wollstoff“ verkauft (1×)")
+expect("„Wollstoff“ verkauft")
 expectItemIcon(102592)
 advance(4.3)
 assert(#sounds == 3)
@@ -312,13 +325,13 @@ fire("OWNED_AUCTIONS_UPDATED")
 C_AuctionHouse.GetOwnedAuctions = function() return {} end
 fire("OWNED_AUCTIONS_UPDATED")
 fire("AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION", Enum.AuctionHouseNotification.AuctionSold, nil, 99)
-expect("„Wollstoff“ verkauft (14×)")
+expect("„Wollstoff“ verkauft")
 expectItemIcon(102592)
 
 start()
 fire("AUCTION_CANCELED", 15)
 auction("AuctionSold", "Dickes Leder", 15)
-expect("„Dickes Leder“ verkauft (1×)")
+expect("„Dickes Leder“ verkauft")
 advance(9)
 assert(#sounds == 1 and not textObject("Rücksendung: Auktion abgebrochen"))
 
@@ -344,7 +357,7 @@ for id = 21, 23 do
     fire("AUCTION_CANCELED", id)
 end
 advance(0.2)
-expect("Rücksendung: Auktion abgebrochen (3×)")
+expect("Rücksendung: Auktion abgebrochen")
 unread, senders = true, { AUCTION_HOUSE }
 fire("UPDATE_PENDING_MAIL")
 advance(4.3)
@@ -396,7 +409,7 @@ end
 fire("MAIL_CLOSED")
 SlashCmdList.POSTDING("test")
 advance(1.3)
-expect("Nekrot erhalten. (3×)")
+expect("Nekrot erhalten.")
 advance(3.9)
 local pulsingBadge = texture("MailBadge.tga").parent
 assert(pulsingBadge.scale == 1 and not pulsingBadge.scripts.OnUpdate)
@@ -427,7 +440,7 @@ fire("PLAYER_ENTERING_WORLD")
 senders = { "Nekrot", "Nekrot" }
 fire("UPDATE_PENDING_MAIL")
 fire("UPDATE_PENDING_MAIL")
-expect("Nekrot erhalten. (1×)")
+expect("Nekrot erhalten.")
 badge("3")
 fire("MAIL_SHOW")
 mailbox({}, 3)
@@ -435,7 +448,7 @@ fire("MAIL_CLOSED")
 senders = { "Andere", "Nekrot", "Nekrot" }
 fire("UPDATE_PENDING_MAIL")
 advance(4.3)
-expect("Andere erhalten. (1×)")
+expect("Andere erhalten.")
 badge("3")
 advance(4.3)
 badge("4")
@@ -456,7 +469,7 @@ unread, senders = true, { "Nekrot" }
 fire("UPDATE_PENDING_MAIL")
 assert(refreshed == 1 and #sounds == 0)
 mailbox({ { sender = "Nekrot", subject = "Neu" } }, 1)
-expect("Nekrot erhalten. (1×)")
+expect("Nekrot erhalten.")
 badge("1")
 fire("MAIL_CLOSED")
 MailFrame = nil
@@ -512,7 +525,7 @@ advance(1.2)
 assert(#sounds == 0)
 senders = { "Nekrot", AUCTION_HOUSE }
 advance(0.3)
-expect("Du hast Post von Nekrot erhalten. (1×)")
+expect("Du hast Post von Nekrot erhalten.")
 advance(4.5)
 assert(#sounds == 1)
 
@@ -523,7 +536,7 @@ fire("UPDATE_PENDING_MAIL")
 assert(#sounds == 0)
 senders = { "Nekrot" }
 advance(0.3)
-expect("Du hast Post von Nekrot erhalten. (1×)")
+expect("Du hast Post von Nekrot erhalten.")
 advance(3.75)
 assert(texture("Envelope.tga").parent.point[4] ~= 500)
 advance(1)
@@ -560,13 +573,13 @@ fire("UPDATE_PENDING_MAIL")
 fire("UPDATE_PENDING_MAIL")
 assert(#sounds == 0)
 fire("PLAYER_REGEN_ENABLED")
-expect("Nekrot erhalten. (1×)")
+expect("Nekrot erhalten.")
 advance(4.3)
-expect("Dickes Leder“ verkauft (1×)")
+expect("Dickes Leder“ verkauft")
 advance(0.7)
-expect("Dickes Leder“ verkauft (2×)")
+expect("Dickes Leder“ verkauft")
 advance(4.2)
-expect("Wollstoff“ verkauft (1×)")
+expect("Wollstoff“ verkauft")
 advance(4.3)
 expect("Du hast Post von der Auktion erhalten.")
 advance(10)
@@ -592,9 +605,9 @@ fire("LOADING_SCREEN_DISABLED")
 advance(0.5)
 assert(#sounds == 0 and not textObject("Zusammenfassung"))
 fire("PLAYER_STARTED_MOVING")
-expect("abgelaufen (1×)")
+expect("abgelaufen")
 advance(0.7)
-expect("abgelaufen (2×)")
+expect("abgelaufen")
 assert(texture("Hourglass.tga"))
 advance(9)
 assert(table.concat(sounds, ",") == "Expired.ogg,Expired.ogg")
@@ -612,15 +625,16 @@ senders = { "Andere", "Nekrot" }
 advance(0.3)
 assert(#sounds == 0)
 fire("UPDATE_PENDING_MAIL")
-expect("Andere erhalten. (1×)")
+expect("Andere erhalten.")
 advance(4.3)
 badge("2")
 assert(#sounds == 1)
 
--- A stack changes the popup quantity, while the postal counter grows by one.
+-- A stack uses the same notice as a single item, with one postal arrival.
 start(nil, { total = 0 })
 fire("AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION", "Dickes Leder", 14)
-expect("Post von der Auktion erhalten. (14×)")
+local stackNotice = assert(textObject("Post von der Auktion erhalten."))
+assert(stackNotice.text == "Du hast Post von der Auktion erhalten.")
 advance(4.3)
 badge("1")
 
@@ -628,7 +642,7 @@ badge("1")
 start({ popupLimit = 1, popupAnimation = 1 })
 auction("AuctionExpired", "Dickes Leder", 110)
 auction("AuctionExpired", "Wollstoff", 111)
-expect("„Dickes Leder“ abgelaufen (1×)")
+expect("„Dickes Leder“ abgelaufen")
 expectItemIcon(104304)
 assert(texture("Hourglass.tga").parent.point[5] < 300)
 advance(1)
@@ -638,26 +652,26 @@ assert(texture("Hourglass.tga").parent.point[5] > 300)
 advance(0.5)
 assert(not textObject("abgelaufen"))
 advance(0.65)
-expect("„Wollstoff“ abgelaufen (1×)")
+expect("„Wollstoff“ abgelaufen")
 expectItemIcon(102592)
 
 start({ popupAnimation = 2 })
 auction("AuctionExpired", "Wollstoff", 112)
 assert(texture("Hourglass.tga").parent.point[5] == 300)
 
--- The text and larger item texture share a row, with the multiplier at the end.
+-- The quantity-free text and larger item texture share one row.
 start({ popupFontSize = 6, popupItemIconSize = 4, popupSymbolScale = 4 })
 UIParent:SetWidth(430)
 auction("AuctionSold", "Dickes Leder", 130)
-local label = assert(textObject("„Dickes Leder“ verkauft (1×)"))
+local label = assert(textObject("„Dickes Leder“ verkauft"))
 local saleIcon = expectItemIcon(104304)
 assert(label.maxLines == 1 and label.wordWrap == false and label.nonSpaceWrap == false)
-assert(label.text:match("%(1×%)$") and label.fontSize < 38)
+assert(label.text == "„Dickes Leder“ verkauft" and label.fontSize < 38)
 assert(saleIcon.width == 56 and saleIcon.parent == label.parent and saleIcon.point[5] == 0)
 assert(label.point[1] == "LEFT" and label.point[4] == 66 and label.point[5] == 0)
 advance(0.3)
 assert(texture("Coins.tga").parent.width == 141)
-settings.popupItemIconSize.change(1)
+settings.popupItemIconPixels.change(32)
 assert(saleIcon.width == 32 and label.point[4] == 42)
 
 -- Fast notifications start at the configured interval, with separate arrivals.
@@ -669,7 +683,7 @@ expect("„Dickes Leder“ abgelaufen")
 advance(0.31)
 expect("„Wollstoff“ abgelaufen")
 advance(0.31)
-expect("Post von der Auktion erhalten. (14×)")
+expect("Post von der Auktion erhalten.")
 badge(nil)
 assert(texture("Envelope.tga"))
 advance(0.6)
@@ -697,7 +711,7 @@ fire("UPDATE_PENDING_MAIL")
 advance(0.1)
 auction("AuctionWon", "|Hitem:4304|h[Dickes Leder]|h", 301)
 fire("AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION", "Dickes Leder", 14)
-expect("Post von der Auktion erhalten. (14×)")
+expect("Post von der Auktion erhalten.")
 advance(5)
 badge("1")
 assert(#sounds == 1)
@@ -731,7 +745,7 @@ C_AuctionHouse.CancelAuction(302)
 fire("AUCTION_CANCELED", 302)
 fire("AUCTION_HOUSE_SHOW_NOTIFICATION", Enum.AuctionHouseNotification.AuctionSold)
 auction("AuctionSold", "Wollstoff", 302)
-expect("Wollstoff“ verkauft (1×)")
+expect("Wollstoff“ verkauft")
 advance(6)
 badge(nil)
 assert(#sounds == 1 and not textObject("Rücksendung"))
@@ -741,7 +755,7 @@ start(nil, { total = 0 })
 unread, senders = true, { AUCTION_HOUSE }
 fire("UPDATE_PENDING_MAIL")
 auction("AuctionSold", "Wollstoff", 304)
-expect("Wollstoff“ verkauft (1×)")
+expect("Wollstoff“ verkauft")
 assert(texture("Coins.tga") and not texture("Envelope.tga"))
 advance(3.75)
 assert(not texture("Envelope.tga"))
@@ -807,15 +821,34 @@ advance(5.3)
 badge("5")
 assert(#sounds == 5)
 assert(settings.popupLimit.choices[4] == "4")
-assert(settings.popupInterval.choices[1] == "0,3 s")
+assert(settings.popupDelayTenths.slider.label(3) == "0,3 s")
+
+-- Old dropdown choices migrate, and the interval slider accepts tenths of a second.
+start({ popupInterval = 3, popupFontSize = 4, popupItemIconSize = 3, popupSymbolScale = 1 })
+assert(PostDingSettings.popupDelayTenths == 8 and PostDingSettings.popupInterval == nil)
+assert(PostDingSettings.popupFontPixels == 30 and PostDingSettings.popupFontSize == nil)
+assert(PostDingSettings.popupItemIconPixels == 48 and PostDingSettings.popupSymbolPercent == 75)
+local intervalSlider = settings.popupDelayTenths.slider
+assert(intervalSlider.minimum == 1 and intervalSlider.maximum == 34 and intervalSlider.step == 1)
+assert(intervalSlider.label(1) == "0,1 s" and intervalSlider.label(2) == "0,2 s")
+settings.popupDelayTenths.change(1)
+auction("AuctionExpired", "Dickes Leder", 501)
+auction("AuctionExpired", "Wollstoff", 502)
+expect("„Dickes Leder“ abgelaufen")
+advance(0.06)
+expect("„Dickes Leder“ abgelaufen")
+advance(0.05)
+expect("„Wollstoff“ abgelaufen")
+start(PostDingSettings)
+assert(PostDingSettings.popupDelayTenths == 1)
 
 for command, expected in pairs({
     ["test kauf"] = "Du hast Post von der Auktion erhalten.",
-    ["test verkauf"] = "verkauft (1×)",
-    ["test abgelaufen"] = "abgelaufen (1×)",
+    ["test verkauf"] = "verkauft",
+    ["test abgelaufen"] = "abgelaufen",
     ["test abbruch"] = "eine Rückerstattung",
     ["test auktion"] = "Du hast Post von der Auktion erhalten.",
-    ["test zusammenfassung"] = "Nekrot erhalten. (1×)",
+    ["test zusammenfassung"] = "Nekrot erhalten.",
 }) do
     start()
     SlashCmdList.POSTDING(command)

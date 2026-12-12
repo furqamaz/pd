@@ -32,10 +32,17 @@ local function SummaryScope()
     if scope and scope ~= "combat" and options.instanceSummary then return "instance" end
 end
 
-local fontSizes = { 18, 22, 26, 30, 34, 38 }
-local itemIconSizes = { 32, 40, 48, 56 }
-local symbolScales = { 75, 100, 125, 150 }
-local popupIntervals = { 0.3, 0.5, 0.75, 1, 1.5, 2, 3.4 }
+-- Convert the dropdown indices saved in 1.7.2 to the new slider values.
+local legacySliders = {
+    popupDelayTenths = { key = "popupInterval", values = { 3, 5, 8, 10, 15, 20, 34 } },
+    popupFontPixels = { key = "popupFontSize", values = { 18, 22, 26, 30, 34, 38 } },
+    popupItemIconPixels = { key = "popupItemIconSize", values = { 32, 40, 48, 56 } },
+    popupSymbolPercent = { key = "popupSymbolScale", values = { 75, 100, 125, 150 } },
+}
+
+local function PopupInterval()
+    return (options.popupDelayTenths or 3) / 10
+end
 
 local function RegisterOptions(onChanged)
     local layout
@@ -59,33 +66,56 @@ local function RegisterOptions(onChanged)
         Checkbox(key .. "Sound", L("Töne stummschalten", "Mute sounds"))
     end
 
-    local function Dropdown(key, name, default, labels, suffix, tooltip)
+    local function Dropdown(key, name, default, labels, tooltip)
         if not labels[options[key]] then options[key] = default end
         local setting = Settings.RegisterAddOnSetting(category, "PostDing_" .. key,
             key, options, Settings.VarType.Number, name, default)
         setting:SetValueChangedCallback(onChanged)
         Settings.CreateDropdown(category, setting, function()
             local choices = Settings.CreateControlTextContainer()
-            for value, label in ipairs(labels) do choices:Add(value, tostring(label) .. (suffix or "")) end
+            for value, label in ipairs(labels) do choices:Add(value, label) end
             return choices:GetData()
         end, tooltip)
     end
 
+    local function Slider(key, name, default, minimum, maximum, step, formatter, tooltip)
+        local legacy = legacySliders[key]
+        local value = options[key]
+        if type(value) ~= "number" or value ~= value then
+            value = legacy.values[options[legacy.key]] or default
+        end
+        value = math.max(minimum, math.min(maximum, value))
+        options[key] = minimum + math.floor((value - minimum) / step + 0.5) * step
+        options[legacy.key] = nil
+
+        local setting = Settings.RegisterAddOnSetting(category, "PostDing_" .. key,
+            key, options, Settings.VarType.Number, name, default)
+        setting:SetValueChangedCallback(onChanged)
+        local slider = Settings.CreateSliderOptions(minimum, maximum, step)
+        slider:SetLabelFormatter(MinimalSliderWithSteppersMixin.Label.Right, formatter)
+        Settings.CreateSlider(category, setting, slider, tooltip)
+    end
+
     Section(L("Pop-up-Anzeige", "Pop-up display"))
-    Dropdown("popupLimit", L("Pop-ups pro Folge", "Pop-ups per sequence"), 4, { "1", "2", "3", "4" }, nil,
+    Dropdown("popupLimit", L("Pop-ups pro Folge", "Pop-ups per sequence"), 4, { "1", "2", "3", "4" },
         L("Nach dieser Anzahl folgt eine kurze Pause. Weitere Meldungen bleiben in der Warteschlange.",
             "A short pause follows this many pop-ups. Further notifications stay queued."))
     Dropdown("popupAnimation", L("Animation", "Animation"), 1,
         { L("Nach oben gleiten", "Slide up"), L("Nur überblenden", "Fade only") })
 
-    Dropdown("popupFontSize", L("Schriftgröße", "Font size"), 3, fontSizes)
-    Dropdown("popupItemIconSize", L("Item-Icon-Größe", "Item icon size"), 2, itemIconSizes)
-    Dropdown("popupSymbolScale", L("Größe der Pop-up-Symbole", "Pop-up symbol size"), 2, symbolScales, "%")
-
-    Dropdown("popupInterval", L("Abstand bei aufeinanderfolgenden Pop-ups", "Interval between queued pop-ups"), 1,
-        { L("0,3", "0.3"), L("0,5", "0.5"), L("0,75", "0.75"), "1", L("1,5", "1.5"), "2", L("3,4", "3.4") }, " s",
-        L("Gilt, wenn mehrere Meldungen warten. Einzelne Meldungen bleiben länger lesbar.",
+    Slider("popupDelayTenths", L("Abstand bei aufeinanderfolgenden Pop-ups", "Interval between queued pop-ups"),
+        3, 1, 34, 1, function(value)
+            local seconds = ("%.1f"):format(value / 10)
+            if de then seconds = seconds:gsub("%.", ",") end
+            return seconds .. " s"
+        end, L("Gilt, wenn mehrere Meldungen warten. Einzelne Meldungen bleiben länger lesbar.",
             "Applies when several notifications are queued. Single notifications stay visible longer."))
+    local function PixelLabel(value) return ("%d px"):format(value) end
+    Slider("popupFontPixels", L("Schriftgröße", "Font size"), 26, 18, 38, 1, PixelLabel)
+    Slider("popupItemIconPixels", L("Item-Icon-Größe", "Item icon size"), 40, 32, 56, 1, PixelLabel)
+    Slider("popupSymbolPercent", L("Größe der Pop-up-Symbole", "Pop-up symbol size"), 100, 75, 150, 5,
+        function(value) return ("%d%%"):format(value) end)
+
     Checkbox("disableFlight", L("Brief-Fluganimation ausschalten", "Disable envelope flight"),
         L("Der Zähler springt ohne Umschlagflug. Beim Öffnen des Postfachs übernimmt PostDing die Zahl von WoW.",
             "The count updates without a flying envelope. Opening the mailbox syncs the count with WoW."))
@@ -160,7 +190,7 @@ local lifetime = 3.4
 local flightTime = 0.73
 local age, intro, pulse = 0, 0, 0
 local originX, originY, targetX, targetY
-local current, count, isSummary
+local current, isSummary
 local rowScale = 1
 local live = {}
 local deferred = { combat = {}, instance = {} }
@@ -289,19 +319,14 @@ local function UsesEnvelope(kind)
     return IsMail(kind) or kind == "removed" or kind == "purchase"
 end
 
-local function TextFor(entry, n)
+local function TextFor(entry)
     local kind, name = entry.kind, entry.name
     if kind == "cancelled" then
-        if n == 1 then
-            return L("Du hast eine Rückerstattung von der Auktion erhalten. (1×)", "You received an auction refund. (1×)")
-        end
-        return L("Du hast Rückerstattungen von der Auktion erhalten. (%d×)", "You received auction refunds. (%d×)"):format(n)
+        return L("Du hast eine Rückerstattung von der Auktion erhalten.", "You received an auction refund.")
     elseif kind == "removed" then
-        local text = L("Rücksendung: Auktion abgebrochen", "Return: Auction canceled")
-        return n > 1 and ("%s (%d×)"):format(text, n) or text
+        return L("Rücksendung: Auktion abgebrochen", "Return: Auction canceled")
     elseif kind == "auction" or kind == "purchase" then
-        local text = L("Du hast Post von der Auktion erhalten.", "You received auction mail.")
-        return n > 1 and ("%s (%d×)"):format(text, n) or text
+        return L("Du hast Post von der Auktion erhalten.", "You received auction mail.")
     elseif kind == "listed" then
         return L("Auktion eingestellt.", "Auction listed.")
     elseif kind == "bid" then
@@ -310,28 +335,28 @@ local function TextFor(entry, n)
         if name then return L("Bei „%s“ überboten.", "Outbid on “%s”."):format(name) end
         return L("Du wurdest überboten.", "You were outbid.")
     elseif kind == "sale" then
-        if name then return L("„%s“ verkauft (%d×)", "“%s” sold (%d×)"):format(name, n) end
-        return L("Auktionshaus · Verkauft (%d×)", "Auction House · Sold (%d×)"):format(n)
+        if name then return L("„%s“ verkauft", "“%s” sold"):format(name) end
+        return L("Auktionshaus · Verkauft", "Auction House · Sold")
     elseif kind == "expired" then
-        if name then return L("Auktion für „%s“ abgelaufen (%d×)", "Auction for “%s” expired (%d×)"):format(name, n) end
-        return L("Auktionshaus · Abgelaufen (%d×)", "Auction House · Expired (%d×)"):format(n)
+        if name then return L("Auktion für „%s“ abgelaufen", "Auction for “%s” expired"):format(name) end
+        return L("Auktionshaus · Abgelaufen", "Auction House · Expired")
     elseif name then
-        return L("Du hast Post von %s erhalten. (%d×)", "You received mail from %s. (%d×)"):format(name, n)
+        return L("Du hast Post von %s erhalten.", "You received mail from %s."):format(name)
     end
-    return L("Du hast Post erhalten. (%d×)", "You received mail. (%d×)"):format(n)
+    return L("Du hast Post erhalten.", "You received mail.")
 end
 
 local function Render()
     local hasIcon = current.icon ~= nil
-    local configuredIconSize = itemIconSizes[options.popupItemIconSize] or 40
+    local configuredIconSize = options.popupItemIconPixels or 40
     local iconSpace = hasIcon and configuredIconSize + 10 or 0
     local maxWidth = math.max(1, root:GetWidth() - 48)
     local availableTextWidth = math.max(1, maxWidth / 1.05 - iconSpace)
-    local fontSize = fontSizes[options.popupFontSize] or 26
+    local fontSize = options.popupFontPixels or 26
 
     heading:SetShown(isSummary == true)
     message:SetFont(STANDARD_TEXT_FONT, fontSize, "OUTLINE")
-    message:SetText(TextFor(current, count))
+    message:SetText(TextFor(current))
     local textWidth = message:GetUnboundedStringWidth()
     if textWidth + 3 > availableTextWidth then
         fontSize = math.max(8, math.floor(fontSize * (availableTextWidth - 3) / textWidth))
@@ -359,7 +384,7 @@ local function Render()
 end
 
 local function RapidInterval()
-    local interval = popupIntervals[options.popupInterval] or popupIntervals[1]
+    local interval = PopupInterval()
     if not isSummary and #live > 0 and current.remaining == 0 and interval < lifetime then
         return interval
     end
@@ -369,11 +394,12 @@ local function Draw()
     local mail = UsesEnvelope(current.kind)
     local flight = Ease((age - lifetime) / flightTime)
     local rapid = RapidInterval()
-    local fadeOut = rapid and Ease((age - rapid + 0.10) / 0.10) or Ease((age - lifetime) / 0.40)
+    local fastFade = rapid and math.min(0.10, rapid / 3)
+    local fadeOut = fastFade and Ease((age - rapid + fastFade) / fastFade) or Ease((age - lifetime) / 0.40)
     local arc = math.sin(math.pi * flight)
-    local appear = Ease(intro / 0.22)
+    local appear = Ease(intro / (fastFade or 0.22))
     local bump = math.sin(math.pi * math.min(1, pulse / 0.24))
-    local symbolScale = (symbolScales[options.popupSymbolScale] or 100) / 100
+    local symbolScale = (options.popupSymbolPercent or 100) / 100
     local fullIconSize = (mail and 150 or 94) * symbolScale
     local iconSize = mail and (fullIconSize + (21 - fullIconSize) * flight) or fullIconSize
     local size = iconSize * (0.92 + 0.08 * appear)
@@ -401,7 +427,7 @@ local function ClosePopup()
     driver:Hide()
     letter:Hide()
     copy:Hide()
-    current, count, isSummary = nil, nil, nil
+    current, isSummary = nil, nil
 end
 
 local sounds = {
@@ -421,7 +447,7 @@ local function Sound(kind)
 end
 
 local function StartPopup(entry, summary)
-    current, count, isSummary = entry, entry.quantity or 1, summary
+    current, isSummary = entry, summary
     age, intro, pulse = 0, 0, 0.24
     originX, originY = Centre(driver)
     if not originX then
@@ -447,7 +473,6 @@ end
 
 local function Increment(entry)
     MergeArrivals(current, entry)
-    count = count + (entry.quantity or 1)
     current.icon = current.icon or entry.icon
     age, pulse = 0, 0
     Render()
@@ -463,7 +488,7 @@ end
 local function Append(queue, entry, groupAll)
     for index = #queue, groupAll and 1 or math.max(1, #queue), -1 do
         local group = queue[index]
-        if Matches(group, entry) and group.quantity == entry.quantity then
+        if Matches(group, entry) then
             MergeArrivals(group, entry)
             group.remaining = group.remaining + entry.remaining
             group.icon = group.icon or entry.icon
@@ -473,11 +498,11 @@ local function Append(queue, entry, groupAll)
     queue[#queue + 1] = entry
 end
 
-local function Deliver(kind, name, icon, key, closedMailboxArrival, quantity)
+local function Deliver(kind, name, icon, key, closedMailboxArrival)
     if not Enabled(kind) then return end
     local entry = {
         kind = kind, name = name and name:gsub("|", "||"), icon = icon,
-        key = key or name, remaining = 1, quantity = quantity,
+        key = key or name, remaining = 1,
         inboxRevision = closedMailboxArrival and inboxRevision or nil,
         arrivals = closedMailboxArrival and 1 or 0,
     }
@@ -486,7 +511,7 @@ local function Deliver(kind, name, icon, key, closedMailboxArrival, quantity)
         Append(deferred[scope], entry, true)
     elseif Muted("Popup") then
         Sound(kind)
-    elseif (popupIntervals[options.popupInterval] or popupIntervals[1]) < lifetime then
+    elseif PopupInterval() < lifetime then
         live[#live + 1] = entry
         Advance()
     elseif current and not isSummary and age < lifetime and Matches(current, entry) then
@@ -560,7 +585,7 @@ local function LaunchEnvelope(entry)
     end
     local x, y = originX, originY
     local destinationX, destinationY = Destination()
-    local startSize = 150 * (symbolScales[options.popupSymbolScale] or 100) / 100
+    local startSize = 150 * (options.popupSymbolPercent or 100) / 100
     local elapsed = 0
     local summaryFlight = isSummary
     frame:SetPoint("CENTER", root, "BOTTOMLEFT", x, y)
@@ -705,7 +730,7 @@ local ownedItems, previousOwnedItems = {}, {}
 local function UpdateOwnedItems()
     previousOwnedItems, ownedItems = ownedItems, {}
     for _, auction in ipairs(C_AuctionHouse.GetOwnedAuctions()) do
-        ownedItems[auction.auctionID] = { itemID = auction.itemKey.itemID, quantity = auction.quantity }
+        ownedItems[auction.auctionID] = auction.itemKey.itemID
     end
 end
 
@@ -734,10 +759,9 @@ local function AuctionItem(item, knownID)
     return name, icon, id and tostring(id) or name
 end
 
-local function AddAuction(kind, item, owned, pendingArrival)
-    local name, icon, identity = AuctionItem(item, owned and owned.itemID)
-    local quantity = kind == "sale" and owned and owned.quantity or nil
-    Deliver(kind, name, icon, identity, pendingArrival, quantity)
+local function AddAuction(kind, item, knownID, pendingArrival)
+    local name, icon, identity = AuctionItem(item, knownID)
+    Deliver(kind, name, icon, identity, pendingArrival)
 end
 
 local function MailSignal()
@@ -928,14 +952,14 @@ local function ExpectAuctionDelivery(kind)
     return closedMailbox
 end
 
-local function AnnounceAuctionDelivery(kind, quantity)
-    Deliver(kind, nil, nil, nil, ExpectAuctionDelivery(kind), quantity)
+local function AnnounceAuctionDelivery(kind)
+    Deliver(kind, nil, nil, nil, ExpectAuctionDelivery(kind))
 end
 
 -- Pair the two purchase event variants only when they identify the same item.
 -- Repeated confirmations from the same variant can be separate purchases.
 local recentPurchaseEvents = {}
-local function AnnouncePurchase(source, item, quantity)
+local function AnnouncePurchase(source, item)
     if type(item) == "string" and item ~= "" then
         local name = item:match("|h%[(.-)%]|h") or item
         local previous = recentPurchaseEvents[name]
@@ -954,7 +978,7 @@ local function AnnouncePurchase(source, item, quantity)
             end)
         end
     end
-    AnnounceAuctionDelivery("purchase", quantity)
+    AnnounceAuctionDelivery("purchase")
 end
 
 local function SeenAuction(notification, auctionID)
@@ -1023,7 +1047,7 @@ watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
     elseif event == "AUCTION_HOUSE_AUCTION_CREATED" then
         Deliver("listed")
     elseif event == "AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION" then
-        AnnouncePurchase("commodity", notification, IsValidMailCount(item) and item > 0 and item or nil)
+        AnnouncePurchase("commodity", notification)
     elseif event == "AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION"
         or event == "AUCTION_HOUSE_SHOW_NOTIFICATION" then
         local types = Enum.AuctionHouseNotification
