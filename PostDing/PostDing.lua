@@ -97,9 +97,7 @@ local function RegisterOptions(onChanged)
     end
 
     Section(L("Pop-up-Anzeige", "Pop-up display"))
-    Dropdown("popupLimit", L("Pop-ups pro Folge", "Pop-ups per sequence"), 4, { "1", "2", "3", "4" },
-        L("Nach dieser Anzahl folgt eine kurze Pause. Weitere Meldungen bleiben in der Warteschlange.",
-            "A short pause follows this many pop-ups. Further notifications stay queued."))
+    options.popupLimit = nil
     Dropdown("popupAnimation", L("Animation", "Animation"), 1,
         { L("Nach oben gleiten", "Slide up"), L("Nur überblenden", "Fade only") })
 
@@ -110,6 +108,9 @@ local function RegisterOptions(onChanged)
             return seconds .. " s"
         end, L("Gilt, wenn mehrere Meldungen warten. Einzelne Meldungen bleiben länger lesbar.",
             "Applies when several notifications are queued. Single notifications stay visible longer."))
+    Checkbox("previewSizes", L("Größenvorschau", "Size preview"),
+        L("Zeigt beim Einstellen ein Beispiel für Schrift und Symbole.",
+            "Shows a sample of the text and icons while you adjust their sizes."))
     local function PixelLabel(value) return ("%d px"):format(value) end
     Slider("popupFontPixels", L("Schriftgröße", "Font size"), 26, 18, 38, 1, PixelLabel)
     Slider("popupItemIconPixels", L("Item-Icon-Größe", "Item icon size"), 40, 32, 56, 1, PixelLabel)
@@ -159,43 +160,46 @@ local hourglassTexture = asset .. "Hourglass.tga"
 seal:SetHorizTile(false)
 seal:SetVertTile(false)
 
-local copy = Overlay()
-copy:SetSize(660, 240)
-copy:SetPoint("TOP", driver, "CENTER", 0, -53)
-local shade = copy:CreateTexture(nil, "BACKGROUND")
-shade:SetAllPoints()
-shade:SetTexture(asset .. "Shade.tga")
+local function CreatePopupCopy()
+    local copy = Overlay()
+    local shade = copy:CreateTexture(nil, "BACKGROUND")
+    shade:SetAllPoints()
+    shade:SetTexture(asset .. "Shade.tga")
 
-local heading = copy:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-heading:SetPoint("TOP", 0, -8)
-heading:SetText(L("PostDing · Zusammenfassung", "PostDing · Summary"))
+    local heading = copy:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    heading:SetPoint("TOP", 0, -8)
+    heading:SetText(L("PostDing · Zusammenfassung", "PostDing · Summary"))
 
-local messageRow = CreateFrame("Frame", nil, copy)
-messageRow:EnableMouse(false)
+    local messageRow = CreateFrame("Frame", nil, copy)
+    messageRow:EnableMouse(false)
 
-local message = messageRow:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-message:SetFont(STANDARD_TEXT_FONT, 26, "OUTLINE")
-message:SetShadowColor(0, 0, 0, 1)
-message:SetShadowOffset(0, -2)
-message:SetJustifyH("CENTER")
-message:SetWordWrap(false)
-message:SetNonSpaceWrap(false)
-message:SetMaxLines(1)
+    local message = messageRow:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    message:SetFont(STANDARD_TEXT_FONT, 26, "OUTLINE")
+    message:SetShadowColor(0, 0, 0, 1)
+    message:SetShadowOffset(0, -2)
+    message:SetJustifyH("CENTER")
+    message:SetWordWrap(false)
+    message:SetNonSpaceWrap(false)
+    message:SetMaxLines(1)
 
-local itemIcon = messageRow:CreateTexture(nil, "OVERLAY")
-itemIcon:SetPoint("LEFT", messageRow, "LEFT", 0, 0)
-itemIcon:Hide()
+    local itemIcon = messageRow:CreateTexture(nil, "OVERLAY")
+    itemIcon:SetPoint("LEFT", messageRow, "LEFT", 0, 0)
+    itemIcon:Hide()
+
+    return { frame = copy, heading = heading, row = messageRow, message = message, icon = itemIcon }
+end
+
+local popup = CreatePopupCopy()
+local copy = popup.frame
 
 local lifetime = 3.4
 local flightTime = 0.73
 local age, intro, pulse = 0, 0, 0
 local originX, originY, targetX, targetY
 local current, isSummary
-local rowScale = 1
 local live = {}
 local deferred = { combat = {}, instance = {} }
 local summaries = {}
-local sequenceCount, sequencePause = 0, false
 local leavingWorld, loadingScreen, waitForStep = false, false, false
 local Advance
 
@@ -346,17 +350,19 @@ local function TextFor(entry)
     return L("Du hast Post erhalten.", "You received mail.")
 end
 
-local function Render()
-    local hasIcon = current.icon ~= nil
+local function Render(display, entry, headingVisible)
+    local copy, heading, messageRow = display.frame, display.heading, display.row
+    local message, itemIcon = display.message, display.icon
+    local hasIcon = entry.icon ~= nil
     local configuredIconSize = options.popupItemIconPixels or 40
     local iconSpace = hasIcon and configuredIconSize + 10 or 0
     local maxWidth = math.max(1, root:GetWidth() - 48)
     local availableTextWidth = math.max(1, maxWidth / 1.05 - iconSpace)
     local fontSize = options.popupFontPixels or 26
 
-    heading:SetShown(isSummary == true)
+    heading:SetShown(headingVisible == true)
     message:SetFont(STANDARD_TEXT_FONT, fontSize, "OUTLINE")
-    message:SetText(TextFor(current))
+    message:SetText(TextFor(entry))
     local textWidth = message:GetUnboundedStringWidth()
     if textWidth + 3 > availableTextWidth then
         fontSize = math.max(8, math.floor(fontSize * (availableTextWidth - 3) / textWidth))
@@ -364,23 +370,29 @@ local function Render()
         textWidth = message:GetUnboundedStringWidth()
     end
     textWidth = math.ceil(textWidth) + 3
-    rowScale = math.min(1, maxWidth / ((textWidth + iconSpace) * 1.05))
+    local rowScale = math.min(1, maxWidth / ((textWidth + iconSpace) * 1.05))
     message:SetWidth(textWidth)
     message:ClearAllPoints()
     message:SetPoint("LEFT", messageRow, "LEFT", iconSpace, 0)
 
     if hasIcon then
         itemIcon:SetSize(configuredIconSize, configuredIconSize)
-        itemIcon:SetTexture(current.icon)
+        itemIcon:SetTexture(entry.icon)
     end
     itemIcon:SetShown(hasIcon)
 
     local rowHeight = math.max(hasIcon and configuredIconSize or 0, math.ceil(message:GetStringHeight()))
-    local top = isSummary and 28 or 12
+    local top = headingVisible and 28 or 12
+    display.rowScale = rowScale
+    messageRow:SetScale(rowScale)
     messageRow:SetSize(textWidth + iconSpace, rowHeight)
     messageRow:SetPoint("TOP", copy, "TOP", 0, -top)
     copy:SetSize(math.min(maxWidth, math.max(250, (textWidth + iconSpace) * rowScale * 1.05 + 30)),
         rowHeight * rowScale + top + 14)
+end
+
+local function LargeSymbolSize(kind)
+    return (UsesEnvelope(kind) and 150 or 94) * (options.popupSymbolPercent or 100) / 100
 end
 
 local function RapidInterval()
@@ -399,8 +411,7 @@ local function Draw()
     local arc = math.sin(math.pi * flight)
     local appear = Ease(intro / (fastFade or 0.22))
     local bump = math.sin(math.pi * math.min(1, pulse / 0.24))
-    local symbolScale = (options.popupSymbolPercent or 100) / 100
-    local fullIconSize = (mail and 150 or 94) * symbolScale
+    local fullIconSize = LargeSymbolSize(current.kind)
     local iconSize = mail and (fullIconSize + (21 - fullIconSize) * flight) or fullIconSize
     local size = iconSize * (0.92 + 0.08 * appear)
     local offset = 0
@@ -419,7 +430,7 @@ local function Draw()
     letter:SetSize(size, size)
     letter:SetAlpha(appear * (1 - (rapid and fadeOut or (mail and Ease((flight - 0.83) / 0.17) or flight))))
     seal:SetRotation(mail and 0.24 * arc or 0)
-    messageRow:SetScale(rowScale * (1 + 0.045 * bump))
+    popup.row:SetScale(popup.rowScale * (1 + 0.045 * bump))
     copy:SetAlpha(appear * (1 - fadeOut))
 end
 
@@ -459,7 +470,7 @@ local function StartPopup(entry, summary)
     letter:Show()
     copy:Show()
     driver:Show()
-    Render()
+    Render(popup, current, isSummary)
     Draw()
     Sound(entry.kind)
 end
@@ -469,15 +480,6 @@ local function MergeArrivals(group, entry)
     local previous = group.inboxRevision == inboxRevision and group.arrivals or 0
     group.inboxRevision = inboxRevision
     group.arrivals = previous + entry.arrivals
-end
-
-local function Increment(entry)
-    MergeArrivals(current, entry)
-    current.icon = current.icon or entry.icon
-    age, pulse = 0, 0
-    Render()
-    Draw()
-    Sound(entry.kind)
 end
 
 local function Matches(first, second)
@@ -511,30 +513,24 @@ local function Deliver(kind, name, icon, key, closedMailboxArrival)
         Append(deferred[scope], entry, true)
     elseif Muted("Popup") then
         Sound(kind)
-    elseif PopupInterval() < lifetime then
-        live[#live + 1] = entry
-        Advance()
-    elseif current and not isSummary and age < lifetime and Matches(current, entry) then
-        Increment(entry)
     else
-        Append(live, entry)
+        live[#live + 1] = entry
         Advance()
     end
 end
 
 Advance = function()
-    if current or sequencePause or leavingWorld or loadingScreen or SummaryScope() or Muted("Popup") then return end
+    if current or leavingWorld or loadingScreen or SummaryScope() or Muted("Popup") then return end
     local queue = not waitForStep and #summaries > 0 and summaries or live
     while #queue > 0 do
         local entry = table.remove(queue, 1)
         if Enabled(entry.kind) then
             entry.remaining = entry.remaining - 1
-            sequenceCount = sequenceCount + 1
             StartPopup(entry, queue == summaries)
             return
         end
     end
-    if queue == summaries then Advance() else sequenceCount = 0 end
+    if queue == summaries then Advance() end
 end
 
 local function ReleaseSummary(scope)
@@ -585,7 +581,7 @@ local function LaunchEnvelope(entry)
     end
     local x, y = originX, originY
     local destinationX, destinationY = Destination()
-    local startSize = 150 * (options.popupSymbolPercent or 100) / 100
+    local startSize = LargeSymbolSize("mail")
     local elapsed = 0
     local summaryFlight = isSummary
     frame:SetPoint("CENTER", root, "BOTTOMLEFT", x, y)
@@ -627,7 +623,9 @@ driver:SetScript("OnUpdate", function(_, delta)
     end
     if current.remaining > 0 and age >= 0.65 then
         current.remaining = current.remaining - 1
-        Increment(current)
+        age, pulse = 0, 0
+        Draw()
+        Sound(current.kind)
         return
     end
     local rapid = RapidInterval()
@@ -642,15 +640,7 @@ driver:SetScript("OnUpdate", function(_, delta)
             CompleteDelivery(current)
         end
         ClosePopup()
-        if sequenceCount >= (options.popupLimit or 4) and (#summaries > 0 or #live > 0) then
-            sequenceCount, sequencePause = 0, true
-            C_Timer.After(0.65, function()
-                sequencePause = false
-                Advance()
-            end)
-        else
-            Advance()
-        end
+        Advance()
         return
     end
     if age >= lifetime and UsesEnvelope(current.kind) and not options.disableFlight and not targetX then
@@ -1005,6 +995,33 @@ hooksecurefunc(C_AuctionHouse, "CancelAuction", function(auctionID)
     end
 end)
 
+local sizePreview
+local function UpdateSizePreview()
+    if not options.previewSizes or not SettingsPanel or not SettingsPanel:IsVisible()
+        or SettingsPanel:GetCurrentCategory() ~= category then
+        if sizePreview then sizePreview.frame:Hide() end
+        return
+    end
+
+    if not sizePreview then
+        sizePreview = CreatePopupCopy()
+        sizePreview.frame:SetPoint("BOTTOM", root, "BOTTOM", 0, 64)
+        sizePreview.heading:SetText(L("Größenvorschau", "Size preview"))
+        sizePreview.symbol = sizePreview.frame:CreateTexture(nil, "ARTWORK")
+        sizePreview.symbol:SetPoint("BOTTOM", sizePreview.frame, "TOP", 0, 6)
+        sizePreview.symbol:SetTexture(coinsTexture)
+    end
+    local example = {
+        kind = "sale",
+        name = C_Item.GetItemNameByID(4304) or L("Dickes Leder", "Thick Leather"),
+        icon = C_Item.GetItemIconByID(4304),
+    }
+    local size = LargeSymbolSize(example.kind)
+    sizePreview.symbol:SetSize(size, size)
+    Render(sizePreview, example, true)
+    sizePreview.frame:Show()
+end
+
 watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
     if event == "ADDON_LOADED" and notification == "PostDing" then
         PostDingSettings = type(PostDingSettings) == "table" and PostDingSettings or {}
@@ -1022,9 +1039,15 @@ watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
                     if not Enabled(queue[index].kind) then table.remove(queue, index) end
                 end
             end
-            if current then Render() end
+            if current then Render(popup, current, isSummary) end
+            UpdateSizePreview()
             UpdateVisibility()
         end)
+        if SettingsPanel then
+            SettingsPanel:HookScript("OnShow", UpdateSizePreview)
+            SettingsPanel:HookScript("OnHide", UpdateSizePreview)
+            EventRegistry:RegisterCallback("Settings.CategoryChanged", UpdateSizePreview, watcher)
+        end
     elseif event == "PLAYER_REGEN_DISABLED" then
         inCombat = true
         UpdateVisibility()

@@ -1,5 +1,6 @@
 -- Run from the repository root with: lua tests/postding_smoke.lua
 local frames, timers, sounds, settings
+local registeredCategory, settingsEvents
 local time, activity, combat, unread, senders, inbox, total, opened
 local methods = {}
 local function frame(parent)
@@ -117,7 +118,8 @@ MinimalSliderWithSteppersMixin = { Label = { Right = "right" } }
 Settings = {
     VarType = { Boolean = "boolean", Number = "number" },
     RegisterVerticalLayoutCategory = function()
-        return { GetID = function() return 42 end }, { AddInitializer = function() end }
+        registeredCategory = { GetID = function() return 42 end }
+        return registeredCategory, { AddInitializer = function() end }
     end,
     RegisterAddOnSetting = function(_, _, key, saved, _, _, default)
         assert(type(saved[key]) == type(default))
@@ -147,7 +149,12 @@ Settings = {
     end,
     CreateSlider = function(_, setting, options) setting.slider = options end,
     RegisterAddOnCategory = function() end,
-    OpenToCategory = function(id) opened = id end,
+    OpenToCategory = function(id)
+        opened = id
+        SettingsPanel.selectedCategory = registeredCategory
+        SettingsPanel:Show()
+        settingsEvents["Settings.CategoryChanged"]()
+    end,
 }
 
 local function fire(event, ...)
@@ -190,6 +197,11 @@ local function start(savedOptions, savedMailbox, oldSenders)
     end
     PostDingSettings, PostDingMailbox = savedOptions, savedMailbox
     UIParent, Minimap, SlashCmdList = frame(), frame(), {}
+    settingsEvents = {}
+    EventRegistry = { RegisterCallback = function(_, event, callback) settingsEvents[event] = callback end }
+    SettingsPanel = frame(UIParent)
+    SettingsPanel.GetCurrentCategory = function(self) return self.selectedCategory end
+    SettingsPanel:Hide()
     MinimapCluster = { IndicatorFrame = { MailFrame = frame(Minimap) } }
     MinimapCluster.IndicatorFrame.MailFrame:Hide()
     C_AuctionHouse = {
@@ -287,13 +299,13 @@ fire("MAIL_SHOW")
 mailbox({}, 1)
 badge("1")
 
-start(nil, { total = 5 })
+start({ popupDelayTenths = 3 }, { total = 5 })
 for _ = 1, 3 do
     fire("AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION", "Dickes Leder", 35)
 end
 expect("Du hast Post von der Auktion erhalten.")
 badge("5")
-advance(4.3)
+advance(5)
 badge("8")
 unread, senders = true, { AUCTION_HOUSE }
 fire("UPDATE_PENDING_MAIL")
@@ -351,7 +363,7 @@ assert(texture("MailBadge.tga").parent.scripts.OnUpdate)
 assert(PostDingMailbox.total == 2 and #sounds == 1)
 
 -- Three separately confirmed cancellations can share one pending-mail signal.
-start(nil, { total = 0 })
+start({ popupDelayTenths = 3 }, { total = 0 })
 for id = 21, 23 do
     C_AuctionHouse.CancelAuction(id)
     fire("AUCTION_CANCELED", id)
@@ -360,7 +372,7 @@ advance(0.2)
 expect("Rücksendung: Auktion abgebrochen")
 unread, senders = true, { AUCTION_HOUSE }
 fire("UPDATE_PENDING_MAIL")
-advance(4.3)
+advance(5)
 badge("3")
 assert(#sounds == 3 and PostDingMailbox.total == 0)
 fire("MAIL_SHOW")
@@ -407,6 +419,7 @@ for _, entry in ipairs({ { 0 }, { 1, "1" }, { 98, "98" }, { 99, "99+" }, { 100, 
     assert(PostDingMailbox.total == entry[1])
 end
 fire("MAIL_CLOSED")
+settings.popupDelayTenths.change(3)
 SlashCmdList.POSTDING("test")
 advance(1.3)
 expect("Nekrot erhalten.")
@@ -638,8 +651,8 @@ assert(stackNotice.text == "Du hast Post von der Auktion erhalten.")
 advance(4.3)
 badge("1")
 
--- Different expired items retain their icon and order across a sequence break.
-start({ popupLimit = 1, popupAnimation = 1 })
+-- Different expired items retain their icons and order at the slower interval.
+start({ popupAnimation = 1 })
 auction("AuctionExpired", "Dickes Leder", 110)
 auction("AuctionExpired", "Wollstoff", 111)
 expect("„Dickes Leder“ abgelaufen")
@@ -650,8 +663,6 @@ assert(texture("Hourglass.tga").parent.point[5] == 300)
 advance(2.75)
 assert(texture("Hourglass.tga").parent.point[5] > 300)
 advance(0.5)
-assert(not textObject("abgelaufen"))
-advance(0.65)
 expect("„Wollstoff“ abgelaufen")
 expectItemIcon(102592)
 
@@ -805,23 +816,45 @@ advance(5)
 badge("1")
 assert(#sounds == 1)
 
--- A burst longer than four remains ordered and the last entry survives the pause.
-start({ popupInterval = 1, popupLimit = 4 }, { total = 0 })
-for id = 1, 5 do auction("AuctionExpired", "Artikel " .. id, 400 + id) end
-expect("Artikel 1")
-for id = 2, 4 do
+-- A burst continues in order without a cap or a pause after the fourth popup.
+start({ popupDelayTenths = 3, popupLimit = 1 }, { total = 0 })
+for id = 1, 10 do auction("AuctionExpired", "Artikel " .. id, 400 + id) end
+expect("Artikel 1“")
+for id = 2, 10 do
     advance(0.31)
-    expect("Artikel " .. id)
+    expect("Artikel " .. id .. "“")
 end
-advance(0.31)
-assert(not textObject("Artikel"))
-advance(0.66)
-expect("Artikel 5")
 advance(5.3)
-badge("5")
-assert(#sounds == 5)
-assert(settings.popupLimit.choices[4] == "4")
-assert(settings.popupDelayTenths.slider.label(3) == "0,3 s")
+badge("10")
+assert(#sounds == 10)
+assert(settings.popupLimit == nil and PostDingSettings.popupLimit == nil)
+
+-- The size preview applies the live sliders without adding a sound or mail arrival.
+start(nil, { total = 2 })
+SlashCmdList.POSTDING("")
+assert(not textObject("Größenvorschau"))
+settings.previewSizes.change(true)
+expect("Größenvorschau")
+local demoMessage = assert(textObject("Dickes Leder“ verkauft"))
+local demoIcon = expectItemIcon(104304)
+local demoSymbol = assert(texture("Coins.tga"))
+settings.popupFontPixels.change(34)
+settings.popupItemIconPixels.change(50)
+settings.popupSymbolPercent.change(125)
+assert(demoMessage.fontSize == 34 and demoIcon.width == 50 and demoSymbol.width == 117.5)
+badge("2")
+assert(#sounds == 0)
+SettingsPanel.selectedCategory = {}
+settingsEvents["Settings.CategoryChanged"]()
+assert(not textObject("Größenvorschau"))
+SlashCmdList.POSTDING("")
+expect("Größenvorschau")
+SettingsPanel:Hide()
+assert(not textObject("Größenvorschau"))
+SettingsPanel:Show()
+expect("Größenvorschau")
+settings.previewSizes.change(false)
+assert(not textObject("Größenvorschau"))
 
 -- Old dropdown choices migrate, and the interval slider accepts tenths of a second.
 start({ popupInterval = 3, popupFontSize = 4, popupItemIconSize = 3, popupSymbolScale = 1 })
