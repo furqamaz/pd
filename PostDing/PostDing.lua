@@ -201,6 +201,11 @@ local live = {}
 local deferred = { combat = {}, instance = {} }
 local summaries = {}
 local leavingWorld, loadingScreen, waitForStep = false, false, false
+local inboxOpen, mailboxSession = false, 0
+local function IsMailFrameVisible()
+    return MailFrame and MailFrame:IsVisible()
+end
+
 local Advance
 
 local function Ease(x)
@@ -317,6 +322,10 @@ end
 
 local function IsMail(kind)
     return kind == "mail" or kind == "auction" or kind == "cancelled"
+end
+
+local function ShowsMailReceived(kind)
+    return IsMail(kind) or kind == "purchase"
 end
 
 local function UsesEnvelope(kind)
@@ -523,6 +532,7 @@ Advance = function()
     if current or leavingWorld or loadingScreen or SummaryScope() or Muted("Popup") then return end
     local queue = not waitForStep and #summaries > 0 and summaries or live
     while #queue > 0 do
+        if queue == summaries and ShowsMailReceived(queue[1].kind) and (inboxOpen or IsMailFrameVisible()) then return end
         local entry = table.remove(queue, 1)
         if Enabled(entry.kind) then
             entry.remaining = entry.remaining - 1
@@ -551,7 +561,7 @@ local function UpdateVisibility()
     if not activities[activity] or not options.instanceSummary then ReleaseSummary("instance") end
     if current and not Enabled(current.kind) then ClosePopup() end
     local blocked = leavingWorld or loadingScreen or Muted("Popup") or SummaryScope()
-        or (isSummary and waitForStep)
+        or (current and isSummary and (waitForStep or (ShowsMailReceived(current.kind) and (inboxOpen or IsMailFrameVisible()))))
     if current then
         driver:SetShown(not blocked)
         letter:SetShown(not blocked)
@@ -584,22 +594,26 @@ local function LaunchEnvelope(entry)
     local startSize = LargeSymbolSize("mail")
     local elapsed = 0
     local summaryFlight = isSummary
+    local mailFlight = ShowsMailReceived(entry.kind)
+    local flightSession = mailboxSession
     frame:SetPoint("CENTER", root, "BOTTOMLEFT", x, y)
     frame:SetSize(startSize, startSize)
     frame:SetAlpha(1)
     frame.envelope:SetRotation(0)
     frame:Show()
     frame:SetScript("OnUpdate", function(self, delta)
-        if leavingWorld or loadingScreen or (summaryFlight and waitForStep) then
+        local discarded = mailFlight and not summaryFlight and mailboxSession ~= flightSession
+        if not discarded and (leavingWorld or loadingScreen or (summaryFlight and waitForStep)
+            or (mailFlight and (inboxOpen or IsMailFrameVisible()))) then
             self:SetAlpha(0)
             return
         end
         elapsed = elapsed + delta
-        if elapsed >= flightTime or options.disableFlight then
+        if discarded or elapsed >= flightTime or options.disableFlight then
             self:Hide()
             self:SetScript("OnUpdate", nil)
             availableFlights[#availableFlights + 1] = self
-            CompleteDelivery(entry)
+            if not discarded then CompleteDelivery(entry) end
             return
         end
         local progress = Ease(elapsed / flightTime)
@@ -683,30 +697,24 @@ local function PendingAuctionDelivery(kind)
     end
 end
 
-local function ObserveAuctionMailSignal(kind, closedMailboxArrival)
-    local revision = inboxRevision
+local function ObserveAuctionMailSignal()
+    local revision, session = inboxRevision, mailboxSession
     -- The inbox and the auction house can report the same delivery in either order.
     C_Timer.After(0.35, function()
-        if closedMailboxArrival and revision ~= inboxRevision then return end
-        local index = PendingAuctionDelivery(kind)
+        if session ~= mailboxSession or inboxOpen or IsMailFrameVisible() or revision ~= inboxRevision then return end
+        local index = PendingAuctionDelivery()
         local delivery = index and table.remove(expectedAuctionMail, index)
         if delivery and delivery.kind == "pendingSale" then return end
-        if not delivery or (closedMailboxArrival and delivery.revision ~= revision) then
-            Deliver(kind == "removed" and "cancelled" or "auction", nil, nil, nil, closedMailboxArrival)
+        if not delivery or delivery.revision ~= revision then
+            Deliver("auction", nil, nil, nil, true)
         end
     end)
 end
 
-local function AddMail(sender, invoice, subject, canReply, closedMailboxArrival)
-    if invoice == "seller_temp_invoice" then
-        local index = PendingAuctionDelivery("pendingSale")
-        if index then table.remove(expectedAuctionMail, index) end
-    elseif IsAuctionReturn(sender, subject, canReply) then
-        ObserveAuctionMailSignal("removed", closedMailboxArrival)
-    elseif invoice == "buyer" or invoice == "seller" or (not canReply and IsAuctionHouse(sender)) then
-        local kind = invoice == "buyer" and "purchase" or invoice == "seller" and "sale" or nil
-        if closedMailboxArrival or kind or PendingAuctionDelivery() then
-            ObserveAuctionMailSignal(kind, closedMailboxArrival)
+local function AddMail(sender, closedMailboxArrival)
+    if IsAuctionHouse(sender) then
+        if closedMailboxArrival then
+            ObserveAuctionMailSignal()
         else
             Deliver("auction")
         end
@@ -769,7 +777,7 @@ local function NotifyPendingMail(senders, previous, allowReorder)
         local count = counts[name] or 0
         if count == 0 then
             foundNewSender = true
-            AddMail(name, nil, nil, nil, true)
+            AddMail(name, true)
         else
             counts[name] = count - 1
         end
@@ -788,31 +796,34 @@ local function NotifyPendingMail(senders, previous, allowReorder)
             return
         end
     end
-    if moved and allowReorder then AddMail(first, nil, nil, nil, true) end
+    if moved and allowReorder then AddMail(first, true) end
     return moved and not allowReorder
 end
 
--- Headers have no stable mail ID. Compare sender/subject multiplicity so a
--- reorder, read or attachment change cannot turn an old letter into new mail.
-local function InboxHeaders(loaded)
-    local headers, counts = {}, { pendingSales = {} }
+-- Inbox scans reconcile known auction deliveries but never announce mail.
+local function ReconcileAuctionMail(loaded, previous)
+    local counts = {}
     for index = 1, loaded do
+        local invoice = GetInboxInvoiceInfo(index)
         local _, _, sender, subject, _, _, _, _, _, _, _, canReply = GetInboxHeaderInfo(index)
-        if sender or subject then
-            local invoice, itemName = GetInboxInvoiceInfo(index)
-            local key = table.concat({ sender or "", subject or "", tostring(canReply == true),
-                invoice or "" }, "\031")
-            headers[#headers + 1] = {
-                sender = sender, subject = subject, canReply = canReply,
-                invoice = invoice, itemName = itemName, key = key,
-            }
+        local kind
+        if invoice == "buyer" then
+            kind = "purchase"
+        elseif invoice == "seller_temp_invoice" then
+            kind = "pendingSale"
+        elseif IsAuctionReturn(sender, subject, canReply) then
+            kind = "removed"
+        end
+        if kind then
+            local key = kind .. "\031" .. (subject or "")
             counts[key] = (counts[key] or 0) + 1
-            if invoice == "seller_temp_invoice" and itemName then
-                counts.pendingSales[itemName] = (counts.pendingSales[itemName] or 0) + 1
+            if counts[key] > (previous[key] or 0) then
+                local match = PendingAuctionDelivery(kind)
+                if match then table.remove(expectedAuctionMail, match) end
             end
         end
     end
-    return headers, counts
+    return counts
 end
 
 local watcher = CreateFrame("Frame")
@@ -829,7 +840,7 @@ for _, event in ipairs({
     watcher:RegisterEvent(event)
 end
 
-local inboxOpen, lastTotal, lastLoaded = false, nil, nil
+local lastTotal, lastLoaded
 local lastHeaders = {}
 local sampledVisibleInbox = false
 local hadNew, lastSenders, awaitingSender
@@ -839,10 +850,6 @@ local pendingMailRetry
 
 local function IsValidMailCount(value)
     return type(value) == "number" and value >= 0 and value < math.huge and value % 1 == 0
-end
-
-local function IsMailFrameVisible()
-    return MailFrame and MailFrame:IsVisible()
 end
 
 local function ReadInboxCount(confirmedUpdate)
@@ -862,37 +869,27 @@ local function ReadInboxCount(confirmedUpdate)
     return loaded, total
 end
 
+local function OpenMailbox()
+    if inboxOpen then return end
+    inboxOpen = true
+    mailboxSession = mailboxSession + 1
+    lastTotal, lastLoaded, lastHeaders = nil, nil, {}
+    for index = #live, 1, -1 do
+        if ShowsMailReceived(live[index].kind) then table.remove(live, index) end
+    end
+    if current and not isSummary and ShowsMailReceived(current.kind) then ClosePopup() end
+    UpdateVisibility()
+end
+
 local function ObserveInbox(confirmedUpdate)
+    OpenMailbox()
     local loaded, total = ReadInboxCount(confirmedUpdate)
     if not total then return end
     loaded = IsValidMailCount(loaded) and loaded or 0
-    if not confirmedUpdate and total == lastTotal and loaded == lastLoaded then return end
-
-    local headers, counts = InboxHeaders(loaded)
-    if lastTotal then
-        local remaining = math.max(0, total - lastTotal)
-        local replacedInvoices = {}
-        for itemName, previousCount in pairs(lastHeaders.pendingSales or {}) do
-            replacedInvoices[itemName] = math.max(0, previousCount - (counts.pendingSales[itemName] or 0))
-        end
-        for _, header in ipairs(lastHeaders.complete and headers or {}) do
-            local old = lastHeaders[header.key] or 0
-            local replacements = replacedInvoices[header.itemName] or 0
-            if old > 0 then
-                lastHeaders[header.key] = old - 1
-            elseif header.invoice == "seller" and replacements > 0 then
-                -- A payment may replace its temporary invoice without growing the inbox.
-                replacedInvoices[header.itemName] = replacements - 1
-                AddMail(header.sender, header.invoice, header.subject, header.canReply)
-            elseif remaining > 0 then
-                AddMail(header.sender, header.invoice, header.subject, header.canReply)
-                remaining = remaining - 1
-            end
-        end
-        for _ = 1, remaining do AddMail() end
+    if confirmedUpdate or total ~= lastTotal or loaded ~= lastLoaded then
+        lastHeaders = ReconcileAuctionMail(loaded, lastHeaders)
+        lastTotal, lastLoaded = total, loaded
     end
-    counts.complete = #headers == total
-    lastTotal, lastLoaded, lastHeaders = total, loaded, counts
     local hasNew, _, senders = MailSignal()
     hadNew, lastSenders, awaitingSender = hasNew, senders, false
 end
@@ -910,7 +907,7 @@ local function ObservePendingMail(fromEvent, allowUnknown)
     elseif lastSenders and hasNew then
         if not hadNew then
             if not sender and (not allowUnknown or PendingAuctionDelivery()) then return end
-            AddMail(sender, nil, nil, nil, true)
+            AddMail(sender, true)
             awaitingSender = not sender
         elseif awaitingSender and sender then
             awaitingSender = false
@@ -943,6 +940,7 @@ local function ExpectAuctionDelivery(kind)
 end
 
 local function AnnounceAuctionDelivery(kind)
+    if kind == "purchase" and (inboxOpen or IsMailFrameVisible()) then return end
     Deliver(kind, nil, nil, nil, ExpectAuctionDelivery(kind))
 end
 
@@ -1131,7 +1129,7 @@ watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
     elseif event == "MAIL_SHOW" or (event == "PLAYER_INTERACTION_MANAGER_FRAME_SHOW"
         and notification == Enum.PlayerInteractionType.MailInfo) then
         if not inboxOpen then
-            inboxOpen, lastTotal, lastLoaded, lastHeaders = true, nil, nil, {}
+            OpenMailbox()
             C_Timer.After(0, function()
                 if inboxOpen and IsMailFrameVisible() then ObserveInbox(false) end
             end)
@@ -1141,16 +1139,20 @@ watcher:SetScript("OnEvent", function(_, event, notification, item, auctionID)
         inboxOpen, lastTotal, lastLoaded, lastHeaders = false, nil, nil, {}
         sampledVisibleInbox = false
         UpdateBadge()
-        C_Timer.After(0, UpdateBadge)
+        C_Timer.After(0, function()
+            UpdateBadge()
+            UpdateVisibility()
+        end)
     elseif event == "MAIL_INBOX_UPDATE" and (inboxOpen or IsMailFrameVisible()) then
         ObserveInbox(true)
     elseif event == "UPDATE_PENDING_MAIL" then
         ObservePendingMail(true)
-        if not pendingMailRetry then
+        if not pendingMailRetry and not inboxOpen and not IsMailFrameVisible() then
+            local session = mailboxSession
             pendingMailRetry = true
             C_Timer.After(0.25, function()
                 pendingMailRetry = false
-                ObservePendingMail(false, true)
+                if session == mailboxSession then ObservePendingMail(false, true) end
             end)
         end
         UpdateBadge()
@@ -1164,9 +1166,10 @@ C_Timer.NewTicker(0.1, function()
     if IsMailFrameVisible() then
         ObserveInbox(false)
         if lastTotal then sampledVisibleInbox = true end
-    elseif sampledVisibleInbox and not inboxOpen then
-        sampledVisibleInbox = false
+    elseif sampledVisibleInbox then
+        inboxOpen, sampledVisibleInbox = false, false
         lastTotal, lastLoaded, lastHeaders = nil, nil, {}
+        UpdateVisibility()
     end
 end)
 

@@ -392,21 +392,17 @@ local spoof = { sender = AUCTION_HOUSE, subject = returned.subject, reply = true
 mailbox({ old }, 1)
 assert(#sounds == 0)
 mailbox({ sold, old }, 2)
-expect("Post von der Auktion")
 mailbox({ old, returned, sold }, 3)
-advance(4.3)
-expect("eine Rückerstattung")
-assert(texture("Envelope.tga"))
 mailbox({ spoof, old, returned, sold }, 4)
-advance(4.3)
-expect("Post von Auktionshaus")
-advance(4.3)
+advance(5)
+badge("4")
+assert(not texture("Envelope.tga") and #sounds == 0)
 fire("MAIL_CLOSED")
 fire("PLAYER_LEAVING_WORLD")
 fire("PLAYER_ENTERING_WORLD")
 advance(2)
 fire("UPDATE_PENDING_MAIL")
-assert(#sounds == 3)
+assert(#sounds == 0)
 
 start()
 badge(nil)
@@ -456,11 +452,11 @@ fire("UPDATE_PENDING_MAIL")
 expect("Nekrot erhalten.")
 badge("3")
 fire("MAIL_SHOW")
+assert(not textObject("Nekrot erhalten.") and not texture("Envelope.tga"))
 mailbox({}, 3)
 fire("MAIL_CLOSED")
 senders = { "Andere", "Nekrot", "Nekrot" }
 fire("UPDATE_PENDING_MAIL")
-advance(4.3)
 expect("Andere erhalten.")
 badge("3")
 advance(4.3)
@@ -482,7 +478,7 @@ unread, senders = true, { "Nekrot" }
 fire("UPDATE_PENDING_MAIL")
 assert(refreshed == 1 and #sounds == 0)
 mailbox({ { sender = "Nekrot", subject = "Neu" } }, 1)
-expect("Nekrot erhalten.")
+assert(not textObject("Nekrot erhalten.") and not texture("Envelope.tga"))
 badge("1")
 fire("MAIL_CLOSED")
 MailFrame = nil
@@ -555,7 +551,7 @@ assert(texture("Envelope.tga").parent.point[4] ~= 500)
 advance(1)
 assert(#sounds == 1)
 
--- A delayed inbox count now drives both the badge and the real popup.
+-- A delayed inbox count drives the badge without re-announcing existing mail.
 start()
 MailFrame = frame()
 fire("MAIL_SHOW")
@@ -563,11 +559,10 @@ mailbox({}, 0)
 inbox = { { sender = AUCTION_HOUSE, subject = "Auktion erfolgreich" } }
 total = 1
 advance(0.3)
-expect("Post von der Auktion erhalten.")
 badge("1")
 fire("MAIL_INBOX_UPDATE")
 advance(4.5)
-assert(#sounds == 1)
+assert(#sounds == 0 and not texture("Envelope.tga"))
 fire("MAIL_CLOSED")
 MailFrame = nil
 
@@ -774,8 +769,7 @@ advance(2)
 badge(nil)
 assert(#sounds == 1)
 
--- While the inbox is open, a pending invoice is silent. Its replacement
--- with the payment displays a letter exactly once, even at the same total.
+-- A pending invoice and its payment stay silent while browsing the inbox.
 start(nil, { total = 0 })
 fire("MAIL_SHOW")
 mailbox({}, 0)
@@ -788,15 +782,12 @@ assert(#sounds == 1 and not texture("Envelope.tga"))
 local payment = { sender = AUCTION_HOUSE, subject = pending.subject,
     invoice = "seller", itemName = "Wollstoff" }
 mailbox({ payment }, 1)
-advance(0.4)
-expect("Du hast Post von der Auktion erhalten.")
-assert(texture("Envelope.tga"))
 mailbox({ payment }, 1)
 advance(4.5)
 badge("1")
-assert(#sounds == 2)
+assert(#sounds == 1 and not texture("Envelope.tga"))
 
--- A confirmed buyer invoice can precede the auction notification while the inbox is open.
+-- A late purchase confirmation also stays silent while the mailbox is open.
 start(nil, { total = 0 })
 fire("MAIL_SHOW")
 mailbox({}, 0)
@@ -804,7 +795,7 @@ mailbox({ { sender = AUCTION_HOUSE, subject = "Gewonnen", invoice = "buyer" } },
 fire("AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION", "Dickes Leder", 14)
 advance(5)
 badge("1")
-assert(#sounds == 1)
+assert(#sounds == 0 and not texture("Envelope.tga"))
 
 -- A retransmission of a terminal notification must not create another flight.
 start(nil, { total = 0 })
@@ -874,6 +865,36 @@ advance(0.05)
 expect("„Wollstoff“ abgelaufen")
 start(PostDingSettings)
 assert(PostDingSettings.popupDelayTenths == 1)
+
+-- Opening cancels a callback from a pending-mail signal, even before a count arrives.
+start(nil, { total = 3 })
+unread, senders = true, { AUCTION_HOUSE }
+fire("UPDATE_PENDING_MAIL")
+fire("MAIL_SHOW")
+advance(0.5)
+badge("3")
+assert(not texture("Envelope.tga") and #sounds == 0)
+mailbox({}, 5)
+badge("5")
+fire("MAIL_CLOSED")
+fire("UPDATE_PENDING_MAIL")
+advance(1)
+assert(not texture("Envelope.tga") and #sounds == 0)
+
+-- A letter already in flight is discarded when the mailbox is opened.
+start({ popupDelayTenths = 3 }, { total = 0 })
+unread, senders = true, { "Nekrot" }
+fire("UPDATE_PENDING_MAIL")
+auction("AuctionSold", "Wollstoff", 808)
+advance(0.31)
+assert(texture("Envelope.tga"))
+fire("MAIL_SHOW")
+advance(0.1)
+assert(not texture("Envelope.tga"))
+mailbox({}, 1)
+badge("1")
+advance(5)
+badge("1")
 
 for command, expected in pairs({
     ["test kauf"] = "Du hast Post von der Auktion erhalten.",
